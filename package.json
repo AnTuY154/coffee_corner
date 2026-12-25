@@ -1,50 +1,28 @@
 {
-  "name": "vuon-ep-seasonal-juice",
-  "version": "1.0.0",
+  "name": "wordquest-pet",
   "private": true,
+  "version": "1.0.0",
+  "description": "Game nuôi pet học từ vựng tiếng Anh mỗi ngày — Phaser + PWA, tiến độ lưu local trên thiết bị, không database.",
+  "type": "module",
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "typecheck": "tsc --noEmit",
-    "check:catalog": "node scripts/check-catalog.mjs",
-    "test:orders": "node scripts/test-google-apps-script.mjs",
-    "test:3d": "node --experimental-strip-types scripts/test-3d-shop.mjs",
-    "test:immersive": "node scripts/test-immersive-world.mjs && node scripts/test-2d-shop.mjs",
-    "build:pages": "node scripts/build-github-pages.mjs",
-    "test:2d": "node scripts/test-2d-shop.mjs",
-    "test:art": "node scripts/check-approved-art.mjs",
-    "test:art:required": "node scripts/check-approved-art.mjs --required",
-    "test:2d:visual": "playwright test --config=playwright.config.ts",
-    "test:actors": "node --experimental-strip-types scripts/test-actor-director.mjs",
-    "test:frames": "node scripts/check-frame-assets.mjs",
-    "test:frames:installed": "node scripts/check-frame-assets.mjs --installed",
-    "test:frame-activities": "node --experimental-strip-types scripts/test-frame-activities.mjs",
-    "test:garden:unit": "node --experimental-strip-types scripts/test-garden.mjs",
-    "test:garden:worker": "cd realtime && npm run typecheck",
-    "test:pixel-assets": "node scripts/validate-pixel-assets.mjs",
-    "test:reference-art": "node scripts/check-reference-art.mjs",
-    "test:reference-art:required": "node scripts/check-reference-art.mjs --required"
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "next": "^15.5.0",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "lucide-react": "^0.468.0",
-    "@react-three/fiber": "^9.3.0",
-    "@react-three/drei": "^10.7.0",
-    "three": "^0.180.0",
-    "pixi.js": "^8.14.3"
+    "lucide-react": "^0.469.0",
+    "phaser": "^3.90.0",
+    "react": "^19.2.5",
+    "react-dom": "^19.2.5"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "typescript": "^5.8.0",
-    "@types/three": "^0.180.0",
-    "@playwright/test": "^1.56.0"
-  },
-  "engines": {
-    "node": ">=20.9.0"
+    "@tailwindcss/vite": "^4.1.13",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.0.0",
+    "tailwindcss": "^4.1.13",
+    "typescript": "^5.6.3",
+    "vite": "^7.1.0"
   }
 }

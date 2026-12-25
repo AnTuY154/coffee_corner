@@ -1,0 +1,26 @@
+{
+  "name": "Game nuôi pet học từ vựng",
+  "short_name": "Pet Từ Vựng",
+  "description": "Học từ vựng tiếng Anh mỗi ngày bằng cách nuôi pet và đấu quái từ vựng. Tiến độ lưu trên máy của bạn.",
+  "lang": "vi",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#100c26",
+  "theme_color": "#171233",
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-maskable.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}
