@@ -1,31 +1,50 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, Copy, Crown, Download, Flame, Heart, Home, Lightbulb, PawPrint, Settings, Sparkles, Swords, Upload, Volume2 } from "lucide-react";
+import { BookOpen, Copy, Crown, Download, Egg, Flame, Heart, Home, Lightbulb, PawPrint, Settings, Sparkles, Swords, Upload, Volume2 } from "lucide-react";
 import { Arena, PetPortrait, type ArenaEffect } from "./game/Arena";
 import { RARITY_META, SPECIES, speciesById } from "./game/species";
 import {
-  TARGET_GENERAL,
-  TARGET_IT,
+  GENERAL_COUNT,
+  IT_COUNT,
   TARGET_WORDS,
-  WORDS,
-  wordsOfDay,
+  TOTAL_DAYS,
+  TOTAL_WORDS,
+  cachedEntries,
+  distractorNames,
+  isWordLoaded,
+  loadWords,
+  prefetchDay,
+  wordByName,
+  wordsOfDayNames,
   type WordEntry,
 } from "./game/words";
 import {
+  EGG_DROP_RATE_BOSS,
+  EGG_DROP_RATE_NORMAL,
+  EGG_PITY_LIMIT,
+  PARTY_MAX,
   STAGE_NAMES,
   addDays,
+  boxPets,
+  companionPets,
   daysBetween,
   ensureToday,
   entryOf,
+  hatchIncubatingEgg,
   hungerInfo,
   initialState,
+  mainPet,
   newEggState,
   makeQuestion,
   mealsToNextStage,
+  partyPets,
   questionTypeFor,
+  rollEggDrop,
   stageForMeals,
   todayBangkok,
   blankOut,
+  type EggItem,
   type GameState,
+  type PetState,
   type Question,
 } from "./game/state";
 import { englishVoices, speakSentence, speakWord } from "./game/pronunciation";
@@ -40,7 +59,7 @@ import {
 
 const HINT_COSTS = [2, 3, 5];
 
-type View = "home" | "album" | "collection" | "settings";
+type View = "home" | "party" | "album" | "collection" | "settings";
 
 // ---------- icons (lucide) ----------
 const HeartIcon = ({ filled, size = 22 }: { filled: boolean; size?: number }) => (
@@ -59,6 +78,7 @@ const CrownIcon = () => <Crown size={14} aria-hidden="true" />;
 const DownloadIcon = () => <Download size={18} aria-hidden="true" />;
 const UploadIcon = () => <Upload size={18} aria-hidden="true" />;
 const CopyIcon = () => <Copy size={18} aria-hidden="true" />;
+const EggIcon = () => <Egg size={20} aria-hidden="true" />;
 
 function RarityBadge({ speciesId }: { speciesId: string }) {
   const meta = RARITY_META[speciesById(speciesId).rarity];
@@ -89,6 +109,17 @@ export function App() {
   const [view, setView] = useState<View>("home");
   const [effect, setEffect] = useState<{ type: ArenaEffect; nonce: number }>({ type: "none", nonce: 0 });
   const [toast, setToast] = useState("");
+  // Egg-drop / hatch reveal banner over the arena (tap to dismiss, auto-hides).
+  const [celebration, setCelebration] = useState<
+    | { kind: "drop"; egg: EggItem }
+    | { kind: "hatch"; pet: PetState; joinedParty: boolean }
+    | null
+  >(null);
+  useEffect(() => {
+    if (!celebration) return;
+    const t = setTimeout(() => setCelebration(null), 8000);
+    return () => clearTimeout(t);
+  }, [celebration]);
 
   // Save synchronously to localStorage after every state change (battle
   // answer, feeding, settings, …). The first save also locks in a freshly
@@ -138,6 +169,38 @@ export function App() {
 
   const session = game.session;
   const hunger = hungerInfo(game, today);
+  // Lazy vocabulary: load full entries for the active queue (plus a few
+  // same-category distractor entries) before intro/battle/relearn render.
+  const [entriesReadyFor, setEntriesReadyFor] = useState<string>("");
+  const queueKey = session.queue.join(",");
+  const needsEntries =
+    session.phase === "newIntro" || session.phase === "newBattle" || session.phase === "review" || session.phase === "relearn";
+  useEffect(() => {
+    if (!needsEntries) return;
+    const names = new Set<string>([...session.queue, ...session.missed]);
+    for (const name of session.queue) {
+      for (const d of distractorNames(name, 6)) names.add(d);
+    }
+    let alive = true;
+    void loadWords(Array.from(names))
+      .then(() => {
+        if (alive) setEntriesReadyFor(queueKey);
+      })
+      .catch(() => {
+        if (alive) setEntriesReadyFor(queueKey);
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queueKey, needsEntries]);
+  const entriesReady =
+    !needsEntries ||
+    entriesReadyFor === queueKey ||
+    session.queue.every((name) => isWordLoaded(name));
+  useEffect(() => {
+    prefetchDay(session.newDay ?? game.nextDay);
+  }, [session.newDay, game.nextDay]);
   const inBattle = session.phase !== "home" && session.phase !== "complete";
   const currentMonster =
     session.phase === "newIntro" || session.phase === "newBattle"
@@ -147,8 +210,10 @@ export function App() {
         : session.phase === "relearn"
           ? (session.missed[session.relearnIndex] ?? null)
           : null;
-  const fedToday = game.pet.lastFedDate === today;
-  const petSpecies = speciesById(game.pet.speciesId);
+  const pet = mainPet(game);
+  const companions = companionPets(game);
+  const fedToday = game.lastFedDate === today;
+  const petSpecies = speciesById(pet.speciesId);
   const isBossMonster =
     currentMonster !== null &&
     (session.phase === "newIntro" || session.phase === "newBattle" || session.phase === "review") &&
@@ -171,17 +236,18 @@ export function App() {
         </span>
         <span className="ml-auto inline-flex items-center gap-1 glass-panel rounded-full px-3 py-1 text-sm font-bold">
           <BookIcon />
-          {game.learned.length}/{WORDS.length} từ
+          {game.learned.length}/{TOTAL_WORDS.toLocaleString("vi-VN")} từ
         </span>
       </header>
 
       {/* Arena */}
       <div className="arena-frame relative mx-3 shrink-0 overflow-hidden rounded-3xl" style={{ height: inBattle ? "30dvh" : "32dvh", minHeight: 190 }}>
         <Arena
-          petSpecies={game.pet.speciesId}
-          petStage={game.pet.stage}
-          petMood={!game.pet.alive ? "dead" : fedToday && session.phase === "home" ? "happy" : hunger.mood}
-          monsterSeed={game.pet.alive ? currentMonster : null}
+          petSpecies={pet.speciesId}
+          petStage={pet.stage}
+          petMood={!pet.alive ? "dead" : fedToday && session.phase === "home" ? "happy" : hunger.mood}
+          companions={pet.alive ? companions.map((c) => ({ speciesId: c.speciesId, stage: c.stage })) : []}
+          monsterSeed={pet.alive ? currentMonster : null}
           monsterBoss={isBossMonster}
           effect={effect}
         />
@@ -199,9 +265,21 @@ export function App() {
           </div>
         )}
         <div className="absolute bottom-2 left-3 max-w-[58%] truncate rounded-full bg-black/45 px-3 py-1 text-xs font-semibold text-white">
-          {game.pet.name} · {petSpecies.name}
-          {game.pet.generation > 1 ? ` · đời ${game.pet.generation}` : ""}
+          {pet.name} · {petSpecies.name}
+          {companions.length > 0 ? ` + ${companions.map((c) => c.name).join(", ")}` : ""}
+          {pet.generation > 1 ? ` · đời ${pet.generation}` : ""}
         </div>
+        {celebration && (
+          <CelebrationBanner
+            celebration={celebration}
+            game={game}
+            onDismiss={() => setCelebration(null)}
+            onOpenParty={() => {
+              setCelebration(null);
+              if (session.phase === "home") setView("party");
+            }}
+          />
+        )}
         {inBattle && (
           <div className="absolute right-3 bottom-2 rounded-full bg-black/45 px-3 py-1 text-xs font-semibold text-white">
             +{session.sessionXp} XP trận này
@@ -239,19 +317,25 @@ export function App() {
             {toast}
           </p>
         )}
-        {!game.pet.alive ? (
+        {!pet.alive ? (
           <DeathPanel
             game={game}
             onNewEgg={() => {
               const next = newEggState(game, today);
-              const species = speciesById(next.pet.speciesId);
+              const species = speciesById(mainPet(next).speciesId);
               update(() => next);
               trigger("eggWobble");
               setToast(
-                `Trứng mới đã đến! Loài lần này là ${species.name} (${RARITY_META[species.rarity].label}). Tiến độ từ vựng vẫn còn nguyên!`,
+                `Trứng khởi đầu mới đã đến! Loài lần này là ${species.name} (${RARITY_META[species.rarity].label}). Tiến độ từ vựng, trứng trong tổ và pet trong hộp vẫn còn nguyên!`,
               );
             }}
           />
+        ) : needsEntries && !entriesReady ? (
+          <section className="glass-panel rounded-3xl p-6 text-center shadow" aria-live="polite">
+            <p className="text-4xl" aria-hidden="true">📚</p>
+            <p className="mt-2 font-semibold">Đang tải từ vựng của buổi học…</p>
+            <p className="mt-1 text-sm text-[var(--dim)]">Dữ liệu 3.600 từ được chia theo cụm 30 ngày để mở game nhanh.</p>
+          </section>
         ) : session.phase === "review" || session.phase === "newBattle" ? (
           <BattlePanel
             key={`${session.phase}-${session.index}-${session.attempt}-${session.queue.join(",")}`}
@@ -260,6 +344,10 @@ export function App() {
             update={update}
             trigger={trigger}
             setToast={setToast}
+            onEggDrop={(egg) => {
+              trigger("eggDrop");
+              setCelebration({ kind: "drop", egg });
+            }}
           />
         ) : session.phase === "newIntro" ? (
           <IntroPanel game={game} update={update} trigger={trigger} />
@@ -268,7 +356,16 @@ export function App() {
         ) : session.phase === "relearn" ? (
           <RelearnPanel game={game} update={update} />
         ) : session.phase === "complete" ? (
-          <CompletePanel game={game} today={today} update={update} trigger={trigger} setToast={setToast} />
+          <CompletePanel
+            game={game}
+            today={today}
+            update={update}
+            trigger={trigger}
+            setToast={setToast}
+            onHatch={(hatched, joinedParty) => setCelebration({ kind: "hatch", pet: hatched, joinedParty })}
+          />
+        ) : view === "party" ? (
+          <PartyPanel game={game} today={today} update={update} trigger={trigger} setToast={setToast} />
         ) : view === "album" ? (
           <AlbumPanel game={game} />
         ) : view === "collection" ? (
@@ -281,20 +378,35 @@ export function App() {
             onImportState={importState}
             onResetLocal={resetLocal}
             setToast={setToast}
+            trigger={trigger}
+            onEggDrop={(egg) => {
+              trigger("eggDrop");
+              setCelebration({ kind: "drop", egg });
+            }}
           />
         ) : (
-          <HomePanel game={game} today={today} update={update} trigger={trigger} setToast={setToast} onOpenAlbum={() => setView("album")} />
+          <HomePanel
+            game={game}
+            today={today}
+            update={update}
+            trigger={trigger}
+            setToast={setToast}
+            onOpenAlbum={() => setView("album")}
+            onOpenParty={() => setView("party")}
+            onHatch={(hatched, joinedParty) => setCelebration({ kind: "hatch", pet: hatched, joinedParty })}
+          />
         )}
       </main>
 
       {/* Bottom tabs (home area only) */}
-      {session.phase === "home" && game.pet.alive && (
+      {session.phase === "home" && pet.alive && (
         <nav className="pb-safe shrink-0 border-t border-[var(--border)] bg-[var(--surface)]" aria-label="Điều hướng chính">
-          <div className="mx-auto grid max-w-xl grid-cols-4">
+          <div className="mx-auto grid max-w-xl grid-cols-5">
             {(
               [
                 ["home", "Trang chủ", <HomeIcon key="h" />],
-                ["album", "Album pet", <PawIcon key="p" />],
+                ["party", "Đội pet", <PawIcon key="p" />],
+                ["album", "Album", <EggIcon key="e" />],
                 ["collection", "Từ đã học", <BookIcon key="b" />],
                 ["settings", "Cài đặt", <GearIcon key="g" />],
               ] as Array<[View, string, React.ReactNode]>
@@ -316,6 +428,102 @@ export function App() {
           </div>
         </nav>
       )}
+    </div>
+  );
+}
+
+// ---------- egg drop / hatch celebration ----------
+function CelebrationBanner({
+  celebration,
+  game,
+  onDismiss,
+  onOpenParty,
+}: {
+  celebration:
+    | { kind: "drop"; egg: EggItem }
+    | { kind: "hatch"; pet: PetState; joinedParty: boolean };
+  game: GameState;
+  onDismiss: () => void;
+  onOpenParty: () => void;
+}) {
+  const isDrop = celebration.kind === "drop";
+  const speciesId = isDrop ? celebration.egg.speciesId : celebration.pet.speciesId;
+  const species = speciesById(speciesId);
+  const meta = RARITY_META[species.rarity];
+  const known = !isDrop || game.discoveredSpecies.includes(speciesId);
+  return (
+    <div
+      role="status"
+      aria-label={isDrop ? "Quái rớt trứng" : "Trứng đã nở"}
+      className="pop-in absolute top-10 left-1/2 z-20 flex w-[min(92%,340px)] -translate-x-1/2 items-center gap-3 rounded-3xl bg-black/65 px-3.5 py-2.5 text-white shadow-2xl backdrop-blur-sm"
+      style={{ ["--egg-glow" as string]: meta.color }}
+    >
+      <div className="egg-drop-in egg-glow h-16 w-16 shrink-0">
+        <PetPortrait speciesId={speciesId} stage={isDrop ? 0 : celebration.pet.stage} />
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="font-[family-name:var(--font-display)] text-lg leading-tight font-extrabold">
+          {isDrop ? "Quái rớt trứng!" : "Trứng nở rồi!"}
+        </p>
+        <p className="text-xs leading-snug font-semibold text-white/85">
+          {isDrop
+            ? celebration.egg.source === "pity"
+              ? "Trứng bảo hiểm ở quái thứ 30 không rớt. "
+              : celebration.egg.source === "boss"
+                ? "Boss rớt trứng! "
+                : ""
+            : ""}
+          {known ? (
+            <>
+              {isDrop
+                ? `Trứng ${species.name}`
+                : celebration.pet.name === species.name
+                  ? celebration.pet.name
+                  : `${celebration.pet.name} (${species.name})`}{" "}
+              <span
+                className="inline-flex rounded-full px-1.5 py-px text-[10px] font-extrabold"
+                style={{ color: meta.color, backgroundColor: meta.bg }}
+              >
+                {meta.label}
+              </span>
+            </>
+          ) : (
+            <>
+              Loài bí ẩn{" "}
+              <span
+                className="inline-flex rounded-full px-1.5 py-px text-[10px] font-extrabold"
+                style={{ color: meta.color, backgroundColor: meta.bg }}
+              >
+                {meta.label}
+              </span>{" "}
+              — ấp nở để biết là ai!
+            </>
+          )}
+          {isDrop
+            ? " Đã vào tổ trứng, chọn ấp ở Đội pet."
+            : celebration.joinedParty
+              ? " Đã gia nhập đội, nuôi song song cùng pet hiện tại!"
+              : " Đội đã đủ 3 pet nên bé vào hộp, đổi vào đội ở Đội pet."}
+        </p>
+        <div className="mt-1.5 flex gap-2">
+          <button
+            type="button"
+            onClick={onDismiss}
+            className="rounded-full bg-[var(--amber)] px-3.5 py-1 text-xs font-extrabold text-[#4a2c00]"
+          >
+            Tiếp tục
+          </button>
+          {game.session.phase === "home" && (
+            <button
+              type="button"
+              onClick={onOpenParty}
+              className="rounded-full bg-white/20 px-3.5 py-1 text-xs font-extrabold text-white"
+            >
+              Xem đội pet
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -414,6 +622,8 @@ function HomePanel({
   trigger,
   setToast,
   onOpenAlbum,
+  onOpenParty,
+  onHatch,
 }: {
   game: GameState;
   today: string;
@@ -421,18 +631,22 @@ function HomePanel({
   trigger: (t: ArenaEffect) => void;
   setToast: (s: string) => void;
   onOpenAlbum: () => void;
+  onOpenParty: () => void;
+  onHatch: (pet: PetState, joinedParty: boolean) => void;
 }) {
-  const species = speciesById(game.pet.speciesId);
+  const pet = mainPet(game);
+  const party = partyPets(game);
+  const species = speciesById(pet.speciesId);
   const session = game.session;
   const hunger = hungerInfo(game, today);
-  const toNext = mealsToNextStage(game.pet.meals);
+  const toNext = mealsToNextStage(pet.meals);
   const bothDone = session.reviewDone && session.newDone;
-  const newWords = session.newDay !== null ? wordsOfDay(session.newDay) : [];
+  const newWords = session.newDay !== null ? wordsOfDayNames(session.newDay) : [];
 
   const startReview = () =>
     update((g) => ({
       ...g,
-      session: { ...g.session, phase: "review", queue: g.session.reviewWords, index: 0, hearts: 5, missed: [], sessionXp: 0, attempt: 0 },
+      session: { ...g.session, phase: "review", queue: g.session.reviewWords, index: 0, hearts: 5, missed: [], sessionXp: 0, attempt: 0, battleId: Date.now(), lastDropRollKey: null },
     }));
   const startNew = () =>
     update((g) => ({
@@ -440,12 +654,14 @@ function HomePanel({
       session: {
         ...g.session,
         phase: "newIntro",
-        queue: g.session.newDay !== null ? wordsOfDay(g.session.newDay).map((w) => w.word) : [],
+        queue: g.session.newDay !== null ? wordsOfDayNames(g.session.newDay) : [],
         index: 0,
         hearts: 5,
         missed: [],
         sessionXp: 0,
         attempt: 0,
+        battleId: Date.now(),
+        lastDropRollKey: null,
       },
     }));
 
@@ -455,7 +671,7 @@ function HomePanel({
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="font-[family-name:var(--font-display)] text-xl font-extrabold">
-              {game.pet.name} · {STAGE_NAMES[game.pet.stage]}
+              {pet.name} · {STAGE_NAMES[pet.stage]}
             </h2>
             <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-sm font-semibold">
               {species.name}
@@ -474,7 +690,7 @@ function HomePanel({
           <button
             type="button"
             aria-label="Chạm vào pet"
-            onClick={() => trigger(game.pet.stage === 0 ? "eggWobble" : "feed")}
+            onClick={() => trigger(pet.stage === 0 ? "eggWobble" : "feed")}
             className="shrink-0 rounded-full bg-[var(--surface-2)] px-4 py-2 text-sm font-bold"
           >
             Chạm pet
@@ -482,15 +698,15 @@ function HomePanel({
         </div>
         <div className="mt-3 space-y-2.5">
           <ProgressBar
-            value={game.pet.meals}
-            max={toNext === null ? game.pet.meals : game.pet.meals + toNext}
+            value={pet.meals}
+            max={toNext === null ? pet.meals : pet.meals + toNext}
             label={
               toNext === null
                 ? "Đã đạt cấp Huyền thoại"
-                : `Ăn thêm ${toNext} bữa nữa để tiến hóa lên ${STAGE_NAMES[game.pet.stage + 1]}`
+                : `${pet.name} ăn thêm ${toNext} bữa nữa để tiến hóa lên ${STAGE_NAMES[pet.stage + 1]} (cả đội cùng ăn, cùng lớn)`
             }
           />
-          <ProgressBar value={game.learned.length} max={WORDS.length} label={`Bộ từ hiện có (mục tiêu ${TARGET_WORDS.toLocaleString("vi-VN")} từ: ${TARGET_GENERAL.toLocaleString("vi-VN")} chung + ${TARGET_IT.toLocaleString("vi-VN")} IT)`} />
+          <ProgressBar value={game.learned.length} max={TOTAL_WORDS} label={`Bộ ${TARGET_WORDS.toLocaleString("vi-VN")} từ (${GENERAL_COUNT.toLocaleString("vi-VN")} chung A1–B2 + ${IT_COUNT.toLocaleString("vi-VN")} IT) · ${TOTAL_DAYS} ngày, mỗi ngày 10 từ`} />
         </div>
         <button
           type="button"
@@ -500,15 +716,82 @@ function HomePanel({
         >
           <PawIcon /> Album pet: đã gặp {game.discoveredSpecies.length}/20 loài
         </button>
+        <div className="mt-3 grid grid-cols-3 gap-2" aria-label="Đội pet hiện tại">
+          {party.map((member) => (
+            <div
+              key={member.id}
+              className={`rounded-2xl bg-[var(--surface-2)] px-2 py-2 text-center ${member.id === pet.id ? "ring-2 ring-[var(--amber)]" : ""}`}
+            >
+              <div className="mx-auto h-14 w-14">
+                <PetPortrait speciesId={member.speciesId} stage={member.stage} />
+              </div>
+              <p className="truncate text-xs font-extrabold">
+                {member.id === pet.id ? "★ " : ""}
+                {member.name}
+              </p>
+              <p className="text-[11px] font-semibold text-[var(--dim)]">
+                {STAGE_NAMES[member.stage]} · {member.xp} XP
+              </p>
+            </div>
+          ))}
+          {Array.from({ length: PARTY_MAX - party.length }).map((_, i) => (
+            <div
+              key={`empty-${i}`}
+              className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--border)] px-2 py-2 text-center"
+            >
+              <span className="text-[var(--dim)]"><EggIcon /></span>
+              <p className="text-[11px] font-semibold text-[var(--dim)]">Chỗ trống — chờ trứng rớt</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="glass-panel rounded-3xl p-4" aria-label="Tổ trứng">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-lg font-extrabold">
+            <EggIcon /> Tổ trứng ({game.eggs.length})
+          </h3>
+          <button
+            type="button"
+            onClick={onOpenParty}
+            aria-label="Mở đội pet và tổ trứng"
+            className="shrink-0 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]"
+          >
+            Đội pet & tổ trứng
+          </button>
+        </div>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Đánh quái thi thoảng rớt trứng nuôi song song: quái thường {Math.round(EGG_DROP_RATE_NORMAL * 100)}%,
+          Boss {Math.round(EGG_DROP_RATE_BOSS * 100)}%, và bảo hiểm chắc chắn rớt ở quái thứ {EGG_PITY_LIMIT}{" "}
+          không rớt (hiện tại {game.pityCounter}/{EGG_PITY_LIMIT}).
+        </p>
+        {game.incubatingEggId ? (
+          <p className="mt-2 rounded-2xl bg-[var(--surface-2)] px-3.5 py-2.5 text-sm font-semibold">
+            Đang ấp 1 trứng —{" "}
+            {game.pendingMeal
+              ? "cho cả đội ăn bữa thưởng là trứng nở ngay!"
+              : game.lastFedDate === today
+                ? "hôm nay đội đã ăn rồi, hoàn thành buổi học ngày mai và cho ăn để trứng nở."
+                : "hoàn thành buổi học hôm nay và cho cả đội ăn để trứng nở."}
+          </p>
+        ) : game.eggs.length > 0 ? (
+          <p className="mt-2 rounded-2xl bg-[var(--surface-2)] px-3.5 py-2.5 text-sm font-semibold">
+            Có {game.eggs.length} trứng trong tổ — vào Đội pet chọn 1 trứng để ấp, nở sau bữa ăn tiếp theo.
+          </p>
+        ) : (
+          <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+            Chưa có trứng nào. Cứ đánh quái, trứng sẽ rớt bất ngờ!
+          </p>
+        )}
       </section>
 
       {game.pendingMeal && (
         <button
           type="button"
-          onClick={() => feedPet(game, today, update, trigger, setToast)}
+          onClick={() => feedPet(game, today, update, trigger, setToast, onHatch)}
           className="pop-in w-full rounded-3xl bg-[var(--amber)] px-5 py-4 font-[family-name:var(--font-display)] text-xl font-extrabold text-[#4a2c00] shadow-lg"
         >
-          Cho {game.pet.name} ăn bữa thưởng!
+          Cho cả đội ăn bữa thưởng!
         </button>
       )}
 
@@ -545,8 +828,8 @@ function HomePanel({
               <p className="font-[family-name:var(--font-display)] text-lg font-bold">2 · Gặp 10 quái từ mới</p>
               <p className="text-sm text-[var(--dim)]">
                 {session.newDay === null
-                  ? `Anh đã học hết ${WORDS.length} từ của bộ hiện có. Bộ ${TARGET_WORDS.toLocaleString("vi-VN")} từ sẽ được nạp thêm dần — ôn luyện mỗi ngày để giữ pet khỏe.`
-                  : `7 từ chung + 3 từ IT: ${newWords.map((w) => w.word).join(", ")}. Giới thiệu từng quái rồi mới chiến đấu.`}
+                  ? `Anh đã chinh phục hết ${TOTAL_WORDS.toLocaleString("vi-VN")} từ rồi! Ôn luyện mỗi ngày để giữ pet khỏe và nhớ lâu.`
+                  : `7 từ chung + 3 từ IT: ${newWords.join(", ")}. Giới thiệu từng quái rồi mới chiến đấu.`}
               </p>
             </div>
             {session.newDone && session.newDay !== null && (
@@ -562,11 +845,11 @@ function HomePanel({
 
         {bothDone && !game.pendingMeal && (
           <p className="rounded-3xl bg-[var(--surface-2)] px-4 py-3.5 text-center font-semibold">
-            Hôm nay xong rồi! {game.pet.name} đã no. Mai quay lại để giữ chuỗi {game.streak} ngày nhé.
+            Hôm nay xong rồi! Cả đội đã no. Mai quay lại để giữ chuỗi {game.streak} ngày nhé.
           </p>
         )}
         <p className="px-1 text-center text-xs text-[var(--dim)]">
-          Hoàn thành cả hai phần để nhận bữa ăn cho pet. Quá 4 ngày không cho ăn, pet sẽ chết và phải nuôi lại từ trứng (tiến độ từ vựng vẫn giữ).
+          Hoàn thành cả hai phần để nhận bữa ăn chung cho cả đội (tối đa 3 pet cùng lớn, trứng đang ấp sẽ nở). Quá 4 ngày không cho ăn, cả đội trong sân sẽ chết và phải nuôi lại từ trứng khởi đầu — trứng trong tổ, pet trong hộp và tiến độ từ vựng vẫn giữ.
         </p>
       </section>
     </div>
@@ -579,39 +862,65 @@ function feedPet(
   update: (fn: (g: GameState) => GameState) => void,
   trigger: (t: ArenaEffect) => void,
   setToast: (s: string) => void,
+  onHatch?: (pet: PetState, joinedParty: boolean) => void,
 ) {
-  const meals = game.pet.meals + 1;
-  const newStage = stageForMeals(meals);
-  const evolved = newStage > game.pet.stage;
+  const party = partyPets(game);
+  const evolvedNames: string[] = [];
+  let mainHatched = false;
+  const fedPets = game.pets.map((member) => {
+    if (member.location !== "party" || !member.alive) return member;
+    const meals = member.meals + 1;
+    const stage = stageForMeals(meals);
+    if (stage > member.stage) {
+      evolvedNames.push(`${member.name} → ${STAGE_NAMES[stage]}`);
+      if (member.id === game.mainPetId && member.stage === 0) mainHatched = true;
+    }
+    return { ...member, meals, stage };
+  });
   const streak =
     game.lastCompletedDate === today
       ? game.streak
       : game.lastCompletedDate === addDays(today, -1)
         ? game.streak + 1
         : 1;
-  update((g) => ({
-    ...g,
-    pet: { ...g.pet, meals, stage: newStage, lastFedDate: today },
+  // Feeding warms the incubating egg: it hatches right after the meal.
+  const fedState: GameState = {
+    ...game,
+    pets: fedPets,
+    lastFedDate: today,
     pendingMeal: false,
     streak,
     lastCompletedDate: today,
-    session: { ...g.session, phase: "home" },
-  }));
+    session: { ...game.session, phase: "home" },
+  };
+  const { state: nextState, hatched } = hatchIncubatingEgg(fedState, today);
+  update(() => nextState);
   trigger("feed");
-  if (evolved) {
+  if (hatched) {
     setTimeout(() => trigger("evolve"), 650);
-    if (game.pet.stage === 0) {
-      const species = speciesById(game.pet.speciesId);
-      setToast(
-        `Trứng nở rồi! ${game.pet.name} là ${species.name} (${RARITY_META[species.rarity].label}, hệ ${species.element}).`,
-      );
-    } else {
-      setToast(`${game.pet.name} tiến hóa thành ${STAGE_NAMES[newStage]}!`);
-    }
-  } else if (game.pet.stage === 0) {
-    setToast(`${game.pet.name} ăn ngon lành. Trứng đang nứt dần…`);
+    onHatch?.(hatched, hatched.location === "party");
+  } else if (evolvedNames.length > 0) {
+    setTimeout(() => trigger("evolve"), 650);
+  }
+  const main = mainPet(game);
+  if (mainHatched) {
+    const species = speciesById(main.speciesId);
+    setToast(
+      `Trứng nở rồi! ${main.name} là ${species.name} (${RARITY_META[species.rarity].label}, hệ ${species.element}). Cả đội ${partyPets(nextState).length} pet đã no.`,
+    );
+  } else if (hatched) {
+    const species = speciesById(hatched.speciesId);
+    setToast(
+      `Trứng ấp đã nở thành ${hatched.name} (${species.name}, ${RARITY_META[species.rarity].label}) — ${
+        hatched.location === "party" ? "gia nhập đội nuôi song song!" : "vào hộp vì đội đã đủ 3 pet."
+      }`,
+    );
+  } else if (evolvedNames.length > 0) {
+    setToast(`Cả đội tiến hóa: ${evolvedNames.join(", ")}!`);
+  } else if (main.stage === 0) {
+    setToast(`Cả đội ăn ngon lành. Trứng của ${main.name} đang nứt dần…`);
   } else {
-    setToast(`${game.pet.name} đã no bụng. Chuỗi học: ${streak} ngày.`);
+    setToast(`Cả đội ${party.length} pet đã no bụng. Chuỗi học: ${streak} ngày.`);
   }
 }
 
@@ -621,12 +930,14 @@ function BattlePanel({
   today,
   update,
   trigger,
+  onEggDrop,
 }: {
   game: GameState;
   today: string;
   update: (fn: (g: GameState) => GameState) => void;
   trigger: (t: ArenaEffect) => void;
   setToast: (s: string) => void;
+  onEggDrop: (egg: EggItem) => void;
 }) {
   const session = game.session;
   const kind = session.phase === "review" ? "review" : "new";
@@ -634,7 +945,10 @@ function BattlePanel({
   const entry = useMemo(() => entryOf(word), [word]);
   const pool = useMemo(() => {
     const names = new Set([...game.learned, ...session.queue]);
-    return WORDS.filter((w) => names.has(w.word));
+    const cached = cachedEntries();
+    const inPool = cached.filter((w) => names.has(w.word));
+    // Distractor entries preloaded by App widen the pool on day 1.
+    return inPool.length >= 8 ? inPool : cached;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.queue.join(",")]);
   const question: Question = useMemo(
@@ -680,10 +994,17 @@ function BattlePanel({
   const finishPart = (g: GameState): GameState => {
     const s = g.session;
     const xpAward = s.sessionXp;
+    // Every party pet gains the battle XP together (box pets rest).
+    const petsWithXp = g.pets.map((member) =>
+      member.location === "party" && member.alive
+        ? { ...member, xp: member.xp + xpAward }
+        : member,
+    );
     if (kind === "review") {
       const reviewDone = true;
       return {
         ...g,
+        pets: petsWithXp,
         totalXp: g.totalXp + xpAward,
         pendingMeal: g.pendingMeal || (reviewDone && s.newDone),
         session: { ...s, reviewDone, phase: s.newDone ? "complete" : "home", sessionXp: 0 },
@@ -693,6 +1014,7 @@ function BattlePanel({
     const learned = Array.from(new Set([...g.learned, ...newWords]));
     return {
       ...g,
+      pets: petsWithXp,
       totalXp: g.totalXp + xpAward,
       learned,
       lastSessionDay: s.newDay,
@@ -723,10 +1045,31 @@ function BattlePanel({
     if (correct) {
       setFeedback("correct");
       setBusy(true);
-      update((g) => ({ ...g, session: { ...g.session, sessionXp: g.session.sessionXp + 10 } }));
+      // Monster defeated: roll the egg drop now and persist it in the same
+      // state update, so a reload can neither lose nor reroll the egg.
+      const isBoss = session.index === session.queue.length - 1 && session.queue.length > 1;
+      const rollKey = `${session.battleId}:${kind}:${session.index}:${word}`;
+      const alreadyRolled = session.lastDropRollKey === rollKey;
+      const drop = alreadyRolled
+        ? { egg: null, pityCounter: game.pityCounter }
+        : rollEggDrop(game, isBoss, today);
+      update((g) => ({
+        ...g,
+        eggs: drop.egg ? [...g.eggs, drop.egg] : g.eggs,
+        pityCounter: drop.pityCounter,
+        session: {
+          ...g.session,
+          sessionXp: g.session.sessionXp + 10,
+          lastDropRollKey: rollKey,
+        },
+      }));
       trigger("petAttack");
       setTimeout(() => trigger("monsterDie"), 420);
-      setTimeout(() => advanceAfterCorrect(), 1050);
+      if (drop.egg) {
+        const egg = drop.egg;
+        setTimeout(() => onEggDrop(egg), 800);
+      }
+      setTimeout(() => advanceAfterCorrect(), drop.egg ? 1500 : 1050);
     } else {
       setFeedback("wrong");
       trigger("petHit");
@@ -915,7 +1258,7 @@ function BattlePanel({
 
         {feedback === "correct" && (
           <p role="status" className="pop-in mt-4 rounded-2xl bg-[var(--mint)] px-4 py-3 text-center font-[family-name:var(--font-display)] text-lg font-extrabold text-white">
-            Chính xác! {game.pet.name} hạ gục quái “{entry.word}” (+10 XP)
+            Chính xác! {mainPet(game).name} hạ gục quái “{entry.word}” (+10 XP)
           </p>
         )}
         {feedback === "wrong" && (
@@ -1023,13 +1366,15 @@ function DefeatPanel({ game, update }: { game: GameState; update: (fn: (g: GameS
         missed: [],
         sessionXp: 0,
         attempt: 0,
+        battleId: Date.now(),
+        lastDropRollKey: null,
       },
     }));
   return (
     <div className="space-y-3">
       <section className="pop-in rounded-3xl bg-[var(--surface)] p-5 text-center shadow">
         <h2 className="font-[family-name:var(--font-display)] text-3xl font-extrabold text-[var(--coral)]">
-          {game.pet.name} hết máu!
+          {mainPet(game).name} hết máu!
         </h2>
         <p className="mt-2 text-[15px] text-[var(--dim)]">
           Pet đã mất cả 5 tim. Các từ làm sai:{" "}
@@ -1086,6 +1431,8 @@ function RelearnPanel({ game, update }: { game: GameState; update: (fn: (g: Game
               missed: [],
               sessionXp: 0,
               attempt: 0,
+              battleId: Date.now(),
+              lastDropRollKey: null,
             },
           }))
         }
@@ -1117,6 +1464,8 @@ function RelearnPanel({ game, update }: { game: GameState; update: (fn: (g: Game
                   missed: [],
                   sessionXp: 0,
                   attempt: 0,
+                  battleId: Date.now(),
+                  lastDropRollKey: null,
                 }
               : { ...g.session, relearnIndex: g.session.relearnIndex + 1 },
           }))
@@ -1136,12 +1485,14 @@ function CompletePanel({
   update,
   trigger,
   setToast,
+  onHatch,
 }: {
   game: GameState;
   today: string;
   update: (fn: (g: GameState) => GameState) => void;
   trigger: (t: ArenaEffect) => void;
   setToast: (s: string) => void;
+  onHatch: (pet: PetState, joinedParty: boolean) => void;
 }) {
   return (
     <div className="space-y-3">
@@ -1150,20 +1501,21 @@ function CompletePanel({
           Hoàn thành nhiệm vụ hôm nay!
         </h2>
         <p className="mt-2 text-[15px] text-[var(--dim)]">
-          Ôn luyện và từ mới đều xong. {game.pet.name} đã nhận được một bữa ăn thưởng — cho ăn để pet lớn lên và
-          reset đồng hồ đói.
+          Ôn luyện và từ mới đều xong. Cả đội {partyPets(game).length} pet đã nhận được một bữa ăn thưởng
+          chung — cho ăn để cả đội cùng lớn, reset đồng hồ đói
+          {game.incubatingEggId ? " và làm trứng đang ấp nở ngay" : ""}.
         </p>
         <p className="mt-3 font-[family-name:var(--font-display)] text-lg font-bold">
-          Đã học {game.learned.length}/{WORDS.length} từ · {game.totalXp} XP
+          Đã học {game.learned.length}/{TOTAL_WORDS.toLocaleString("vi-VN")} từ · {game.totalXp} XP
         </p>
       </section>
       {game.pendingMeal ? (
         <button
           type="button"
-          onClick={() => feedPet(game, today, update, trigger, setToast)}
+          onClick={() => feedPet(game, today, update, trigger, setToast, onHatch)}
           className="w-full rounded-3xl bg-[var(--amber)] px-5 py-4 font-[family-name:var(--font-display)] text-xl font-extrabold text-[#4a2c00] shadow-lg"
         >
-          Cho {game.pet.name} ăn ngay
+          Cho cả đội ăn ngay
         </button>
       ) : (
         <button
@@ -1179,15 +1531,18 @@ function CompletePanel({
 }
 
 function DeathPanel({ game, onNewEgg }: { game: GameState; onNewEgg: () => void }) {
+  const deadParty = partyPets(game);
   return (
     <div className="space-y-3">
       <section className="pop-in rounded-3xl bg-[var(--surface)] p-5 text-center shadow">
         <h2 className="font-[family-name:var(--font-display)] text-3xl font-extrabold text-[var(--coral)]">
-          {game.pet.name} đã chết vì đói…
+          Cả đội đã chết vì đói…
         </h2>
         <p className="mt-2 text-[15px] text-[var(--dim)]">
-          Quá 4 ngày không được cho ăn. Đừng buồn: tiến độ {game.learned.length} từ vựng và {game.totalXp} XP vẫn
-          còn nguyên. Nhận một quả trứng mới và nuôi lại từ đầu nhé.
+          {deadParty.map((member) => member.name).join(", ")} quá 4 ngày không được cho ăn chung. Đừng
+          buồn: tiến độ {game.learned.length} từ vựng, {game.totalXp} XP, album, {game.eggs.length} trứng
+          trong tổ và {boxPets(game).length} pet trong hộp vẫn còn nguyên. Nhận một quả trứng khởi đầu mới
+          và nuôi lại nhé.
         </p>
       </section>
       <button
@@ -1195,17 +1550,365 @@ function DeathPanel({ game, onNewEgg }: { game: GameState; onNewEgg: () => void 
         onClick={onNewEgg}
         className="w-full rounded-3xl bg-[var(--accent)] px-5 py-4 font-[family-name:var(--font-display)] text-xl font-extrabold text-[var(--on-accent)] shadow-lg"
       >
-        Nhận trứng mới (đời {game.pet.generation + 1})
+        Nhận trứng khởi đầu mới (đời {mainPet(game).generation + 1})
       </button>
+    </div>
+  );
+}
+
+// ---------- party + egg nest ----------
+function PartyPanel({
+  game,
+  today,
+  update,
+  trigger,
+  setToast,
+}: {
+  game: GameState;
+  today: string;
+  update: (fn: (g: GameState) => GameState) => void;
+  trigger: (t: ArenaEffect) => void;
+  setToast: (s: string) => void;
+}) {
+  const party = partyPets(game);
+  const box = boxPets(game);
+  const main = mainPet(game);
+  const [swapCandidateId, setSwapCandidateId] = useState<string | null>(null);
+  const incubating = game.eggs.find((egg) => egg.id === game.incubatingEggId) ?? null;
+
+  const setMain = (petId: string) =>
+    update((g) => ({ ...g, mainPetId: petId }));
+  const moveToBox = (petId: string) =>
+    update((g) => ({
+      ...g,
+      pets: g.pets.map((member) =>
+        member.id === petId ? { ...member, location: "box" as const } : member,
+      ),
+    }));
+  const moveToParty = (petId: string) =>
+    update((g) => ({
+      ...g,
+      pets: g.pets.map((member) =>
+        member.id === petId ? { ...member, location: "party" as const } : member,
+      ),
+    }));
+  const swapWithParty = (boxPetId: string, partyPetId: string) => {
+    update((g) => ({
+      ...g,
+      pets: g.pets.map((member) =>
+        member.id === boxPetId
+          ? { ...member, location: "party" as const }
+          : member.id === partyPetId
+            ? { ...member, location: "box" as const }
+            : member,
+      ),
+      mainPetId: g.mainPetId === partyPetId ? boxPetId : g.mainPetId,
+    }));
+    setSwapCandidateId(null);
+    setToast("Đã đổi pet vào đội. Pet trong hộp nghỉ ngơi an toàn, không đói.");
+  };
+  const renamePet = (petId: string, name: string) => {
+    const trimmed = name.trim().slice(0, 24);
+    if (!trimmed) return;
+    update((g) => ({
+      ...g,
+      pets: g.pets.map((member) =>
+        member.id === petId ? { ...member, name: trimmed } : member,
+      ),
+    }));
+    setToast(`Pet giờ tên là ${trimmed}.`);
+  };
+
+  const petCard = (member: PetState) => {
+    const species = speciesById(member.speciesId);
+    const isMain = member.id === main.id;
+    const inParty = member.location === "party";
+    return (
+      <article
+        key={member.id}
+        className={`glass-panel rounded-3xl p-3.5 ${isMain ? "ring-[3px] ring-[var(--amber)]" : ""}`}
+        aria-label={`${member.name}, ${species.name}, ${inParty ? "trong đội" : "trong hộp"}${isMain ? ", pet chính" : ""}`}
+      >
+        <div className="flex items-center gap-3">
+          <div className="h-20 w-20 shrink-0">
+            <PetPortrait speciesId={member.speciesId} stage={member.stage} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h3 className="flex flex-wrap items-center gap-1.5 font-[family-name:var(--font-display)] text-lg leading-tight font-extrabold">
+              {member.name}
+              {isMain && (
+                <span className="rounded-full bg-[var(--amber)] px-2 py-0.5 text-[10px] font-extrabold text-[#4a2c00]">
+                  ★ Pet chính
+                </span>
+              )}
+              <RarityBadge speciesId={member.speciesId} />
+            </h3>
+            <p className="text-sm font-semibold text-[var(--dim)]">
+              {species.name} · {STAGE_NAMES[member.stage]} · đã ăn {member.meals} bữa · {member.xp} XP
+            </p>
+            <p className="text-xs text-[var(--dim)]">
+              {inParty
+                ? isMain
+                  ? "Đứng đầu trận đấu; đồng đội đứng cạnh hỗ trợ."
+                  : "Đồng hành cạnh pet chính, cùng ăn cùng lớn."
+                : "Đang nghỉ trong hộp — an toàn, không đói, không nhận XP."}
+            </p>
+          </div>
+        </div>
+        <form
+          className="mt-2.5 flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const input = e.currentTarget.elements.namedItem(
+              `name-${member.id}`,
+            ) as HTMLInputElement | null;
+            if (input) renamePet(member.id, input.value);
+          }}
+        >
+          <input
+            name={`name-${member.id}`}
+            aria-label={`Đổi tên cho ${member.name}`}
+            defaultValue={member.name}
+            maxLength={24}
+            className="min-w-0 flex-1 rounded-xl border-2 border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-sm font-bold outline-none focus:border-[var(--accent)]"
+          />
+          <button type="submit" className="shrink-0 rounded-xl bg-[var(--surface-2)] px-3.5 py-2 text-sm font-bold">
+            Đổi tên
+          </button>
+        </form>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {inParty && !isMain && (
+            <button
+              type="button"
+              onClick={() => {
+                setMain(member.id);
+                trigger("eggWobble");
+                setToast(`${member.name} giờ là pet chính, đứng đầu trận đấu!`);
+              }}
+              aria-label={`Chọn ${member.name} làm pet chính`}
+              className="flex-1 rounded-xl bg-[var(--amber)] px-3.5 py-2.5 text-sm font-extrabold text-[#4a2c00]"
+            >
+              ★ Chọn làm pet chính
+            </button>
+          )}
+          {inParty && party.length > 1 && !isMain && (
+            <button
+              type="button"
+              onClick={() => moveToBox(member.id)}
+              aria-label={`Đưa ${member.name} vào hộp`}
+              className="flex-1 rounded-xl bg-[var(--surface-2)] px-3.5 py-2.5 text-sm font-bold"
+            >
+              Đưa vào hộp
+            </button>
+          )}
+          {!inParty && party.length < PARTY_MAX && (
+            <button
+              type="button"
+              onClick={() => {
+                moveToParty(member.id);
+                setToast(`${member.name} đã vào đội, nuôi song song cùng ${main.name}!`);
+              }}
+              aria-label={`Đưa ${member.name} vào đội`}
+              className="flex-1 rounded-xl bg-[var(--accent)] px-3.5 py-2.5 text-sm font-extrabold text-[var(--on-accent)]"
+            >
+              Đưa vào đội ({party.length}/{PARTY_MAX})
+            </button>
+          )}
+          {!inParty && party.length >= PARTY_MAX && (
+            <button
+              type="button"
+              onClick={() => setSwapCandidateId(swapCandidateId === member.id ? null : member.id)}
+              aria-label={`Đổi ${member.name} vào đội, đội đã đủ ${PARTY_MAX} pet`}
+              aria-expanded={swapCandidateId === member.id}
+              className="flex-1 rounded-xl bg-[var(--accent)] px-3.5 py-2.5 text-sm font-extrabold text-[var(--on-accent)]"
+            >
+              Đổi vào đội (đội đã đủ {PARTY_MAX})
+            </button>
+          )}
+        </div>
+        {!inParty && swapCandidateId === member.id && (
+          <div className="pop-in mt-2 rounded-2xl bg-[var(--surface-2)] p-3">
+            <p className="text-sm font-semibold">
+              Chọn pet trong đội để đổi chỗ với {member.name} (pet bị đổi sẽ vào hộp nghỉ):
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {party.map((memberInParty) => (
+                <button
+                  key={memberInParty.id}
+                  type="button"
+                  onClick={() => swapWithParty(member.id, memberInParty.id)}
+                  aria-label={`Đổi ${member.name} với ${memberInParty.name}`}
+                  className="rounded-xl bg-[var(--surface)] px-3.5 py-2.5 text-sm font-bold shadow-sm"
+                >
+                  Đổi với {memberInParty.name}
+                  {memberInParty.id === main.id ? " (pet chính)" : ""}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setSwapCandidateId(null)}
+                className="rounded-xl bg-[var(--surface)] px-3.5 py-2.5 text-sm font-bold shadow-sm"
+              >
+                Hủy
+              </button>
+            </div>
+          </div>
+        )}
+      </article>
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      <section aria-label="Đội pet" className="space-y-3">
+        <h2 className="font-[family-name:var(--font-display)] text-xl font-extrabold">
+          Đội pet ({party.length}/{PARTY_MAX})
+        </h2>
+        <p className="text-sm text-[var(--dim)]">
+          Cả đội ăn chung một bữa mỗi ngày, cùng nhận XP và cùng tiến hóa. Pet chính đứng đầu trận,
+          đồng đội đứng cạnh và thỉnh thoảng nhảy hỗ trợ (chỉ là hiệu ứng, không đổi độ khó hay số tim).
+          Quá 4 ngày không cho ăn, cả đội trong sân sẽ chết — trứng trong tổ và pet trong hộp vẫn an toàn.
+        </p>
+        {party.map(petCard)}
+      </section>
+
+      <section aria-label="Tổ trứng" className="space-y-3">
+        <h2 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-xl font-extrabold">
+          <EggIcon /> Tổ trứng ({game.eggs.length})
+        </h2>
+        <div className="glass-panel rounded-3xl p-4 text-sm leading-relaxed">
+          <p>
+            <span className="font-extrabold">Cách rớt trứng:</span> hạ quái thường{" "}
+            {Math.round(EGG_DROP_RATE_NORMAL * 100)}%, hạ Boss {Math.round(EGG_DROP_RATE_BOSS * 100)}%,
+            và bảo hiểm chắc chắn rớt ở quái thứ {EGG_PITY_LIMIT} liên tiếp không rớt. Loài trong trứng
+            bốc theo độ hiếm Thường 55% · Hiếm 32% · Sử thi 10% · Huyền thoại 3%.
+          </p>
+          <p className="mt-1.5">
+            <span className="font-extrabold">Bảo hiểm hiện tại:</span> {game.pityCounter}/{EGG_PITY_LIMIT}{" "}
+            quái chưa rớt trứng
+            {game.pityCounter >= EGG_PITY_LIMIT - 5
+              ? ` — còn ${EGG_PITY_LIMIT - game.pityCounter} quái nữa là chắc chắn rớt!`
+              : "."}
+          </p>
+          <div className="mt-2">
+            <ProgressBar value={game.pityCounter} max={EGG_PITY_LIMIT} label="Tiến độ bảo hiểm rớt trứng" />
+          </div>
+          <p className="mt-1.5 text-[var(--dim)]">
+            Chọn 1 trứng để ấp: trứng nở ngay sau bữa ăn tiếp theo của đội (hoàn thành buổi học rồi cho
+            ăn). Pet mới vào đội nếu còn chỗ, đầy đội thì vào hộp. Trùng loài vẫn nuôi riêng từng bé được.
+          </p>
+        </div>
+        {incubating && (
+          <p role="status" className="rounded-3xl bg-[var(--surface-2)] px-4 py-3 text-center font-semibold">
+            Đang ấp 1 trứng —{" "}
+            {game.pendingMeal
+              ? "cho cả đội ăn bữa thưởng là trứng nở ngay!"
+              : game.lastFedDate === today
+                ? "hôm nay đội đã ăn rồi. Hoàn thành buổi học ngày mai và cho ăn để trứng nở."
+                : "hoàn thành buổi học hôm nay và cho cả đội ăn để trứng nở."}
+          </p>
+        )}
+        {game.eggs.length === 0 && (
+          <p className="rounded-3xl bg-[var(--surface)] p-5 text-center text-[var(--dim)] shadow">
+            Tổ đang trống. Đánh quái thi thoảng sẽ rớt trứng — Boss rớt nhiều hơn, và quái thứ{" "}
+            {EGG_PITY_LIMIT} không rớt thì chắc chắn có trứng bảo hiểm.
+          </p>
+        )}
+        <div className="grid grid-cols-2 gap-2.5">
+          {game.eggs.map((egg) => {
+            const species = speciesById(egg.speciesId);
+            const known = game.discoveredSpecies.includes(egg.speciesId);
+            const isIncubating = egg.id === game.incubatingEggId;
+            const meta = RARITY_META[species.rarity];
+            return (
+              <article
+                key={egg.id}
+                aria-label={`Trứng ${known ? species.name : "loài bí ẩn"}, ${meta.label}${isIncubating ? ", đang ấp" : ""}`}
+                className={`glass-panel flex flex-col items-center rounded-3xl px-3 pt-3 pb-3 text-center ${isIncubating ? "ring-[3px] ring-[var(--amber)]" : ""}`}
+                style={{ ["--egg-glow" as string]: meta.color }}
+              >
+                <div className={`h-24 w-24 ${isIncubating ? "egg-glow" : ""}`}>
+                  <PetPortrait speciesId={egg.speciesId} stage={0} />
+                </div>
+                <p className="mt-1 font-[family-name:var(--font-display)] leading-tight font-extrabold">
+                  {known ? `Trứng ${species.name}` : "Trứng loài bí ẩn"}
+                </p>
+                <p className="mt-1 flex flex-wrap items-center justify-center gap-1.5">
+                  <RarityBadge speciesId={egg.speciesId} />
+                  <span className="text-[11px] font-semibold text-[var(--dim)]">
+                    {egg.source === "boss"
+                      ? "Boss rớt"
+                      : egg.source === "pity"
+                        ? "Trứng bảo hiểm"
+                        : "Quái rớt"}{" "}
+                    · {egg.droppedDate}
+                  </span>
+                </p>
+                {!known && (
+                  <p className="mt-1 text-xs text-[var(--dim)]">Ấp nở để biết là loài nào!</p>
+                )}
+                {isIncubating ? (
+                  <>
+                    <p className="mt-2 text-sm font-extrabold text-[var(--accent)]">Đang ấp…</p>
+                    <button
+                      type="button"
+                      onClick={() => update((g) => ({ ...g, incubatingEggId: null }))}
+                      aria-label="Hủy ấp trứng này"
+                      className="mt-1.5 w-full rounded-xl bg-[var(--surface-2)] px-3 py-2.5 text-sm font-bold"
+                    >
+                      Hủy ấp
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      update((g) => ({ ...g, incubatingEggId: egg.id }));
+                      trigger("eggWobble");
+                      setToast(
+                        game.pendingMeal
+                          ? "Đã đặt trứng vào ổ ấp — cho cả đội ăn là nở ngay!"
+                          : game.lastFedDate === today
+                            ? "Đã đặt trứng vào ổ ấp — hoàn thành buổi học ngày mai và cho ăn để nở."
+                            : "Đã đặt trứng vào ổ ấp — hoàn thành buổi học hôm nay và cho cả đội ăn để nở.",
+                      );
+                    }}
+                    aria-label={`Ấp trứng ${known ? species.name : "loài bí ẩn"} ${meta.label}`}
+                    className="mt-2 w-full rounded-xl bg-[var(--accent)] px-3 py-2.5 text-sm font-extrabold text-[var(--on-accent)]"
+                  >
+                    {incubating ? "Đổi sang ấp trứng này" : "Ấp trứng này"}
+                  </button>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      <section aria-label="Hộp pet" className="space-y-3">
+        <h2 className="font-[family-name:var(--font-display)] text-xl font-extrabold">
+          Hộp pet ({box.length})
+        </h2>
+        {box.length === 0 ? (
+          <p className="rounded-3xl bg-[var(--surface)] p-5 text-center text-[var(--dim)] shadow">
+            Hộp đang trống. Pet nở ra khi đội đã đủ {PARTY_MAX} sẽ vào đây, và Anh đổi vào đội bất cứ lúc nào.
+          </p>
+        ) : (
+          box.map(petCard)
+        )}
+      </section>
     </div>
   );
 }
 
 // ---------- pet album ----------
 function AlbumPanel({ game }: { game: GameState }) {
-  const [selectedId, setSelectedId] = useState(game.pet.speciesId);
+  const main = mainPet(game);
+  const [selectedId, setSelectedId] = useState(main.speciesId);
   const selected = speciesById(selectedId);
   const selectedDiscovered = game.discoveredSpecies.includes(selected.id);
+  const selectedOwned = game.pets.filter((member) => member.speciesId === selected.id);
+  const selectedEggs = game.eggs.filter((egg) => egg.speciesId === selected.id).length;
   return (
     <div className="space-y-3">
       <div className="flex items-end justify-between gap-3">
@@ -1216,12 +1919,17 @@ function AlbumPanel({ game }: { game: GameState }) {
       </div>
       <p className="text-sm text-[var(--dim)]">
         Tỷ lệ bốc trứng: Thường 55% · Hiếm 32% · Sử thi 10% · Huyền thoại 3%. Loài chỉ khác nhau về ngoại hình,
-        không ảnh hưởng sức mạnh. Pet chết và nhận trứng mới là cơ hội gặp loài khác.
+        không ảnh hưởng sức mạnh. Đánh quái rớt trứng (thường {Math.round(EGG_DROP_RATE_NORMAL * 100)}% · Boss{" "}
+        {Math.round(EGG_DROP_RATE_BOSS * 100)}% · bảo hiểm quái thứ {EGG_PITY_LIMIT}) để nuôi thêm pet song
+        song — trùng loài vẫn nuôi riêng từng bé, album tính theo loài.
       </p>
       <div className="grid grid-cols-4 gap-2.5" role="list" aria-label="20 loài pet">
         {SPECIES.map((species) => {
           const discovered = game.discoveredSpecies.includes(species.id);
-          const isCurrent = game.pet.speciesId === species.id && game.pet.alive;
+          const owned = game.pets.filter((member) => member.speciesId === species.id);
+          const eggCount = game.eggs.filter((egg) => egg.speciesId === species.id).length;
+          const isMainSpecies = main.speciesId === species.id && main.alive;
+          const isCurrent = owned.length > 0;
           return (
             <button
               key={species.id}
@@ -1229,8 +1937,10 @@ function AlbumPanel({ game }: { game: GameState }) {
               role="listitem"
               aria-label={
                 discovered
-                  ? `${species.name}, ${RARITY_META[species.rarity].label}${isCurrent ? ", pet hiện tại" : ""}`
-                  : "Loài chưa gặp"
+                  ? `${species.name}, ${RARITY_META[species.rarity].label}${isMainSpecies ? ", loài của pet chính" : ""}${owned.length > 0 ? `, đang nuôi ${owned.length} bé` : ""}${eggCount > 0 ? `, có ${eggCount} trứng trong tổ` : ""}`
+                  : eggCount > 0
+                    ? `Loài chưa gặp, đang có ${eggCount} trứng bí ẩn trong tổ`
+                    : "Loài chưa gặp"
               }
               aria-pressed={selectedId === species.id}
               onClick={() => setSelectedId(species.id)}
@@ -1252,9 +1962,13 @@ function AlbumPanel({ game }: { game: GameState }) {
                 isCurrent ? "ring-[3px] ring-[var(--amber)]" : selectedId === species.id ? "ring-2 ring-[var(--accent)]" : ""
               }`}
             >
-              {isCurrent && (
+              {(isMainSpecies || owned.length > 0 || eggCount > 0) && (
                 <span className="absolute top-1.5 left-1/2 z-10 -translate-x-1/2 rounded-full bg-[var(--amber)] px-2 py-0.5 text-[10px] font-extrabold whitespace-nowrap text-[#4a2c00]">
-                  Pet hiện tại
+                  {isMainSpecies
+                    ? "★ Pet chính"
+                    : owned.length > 0
+                      ? `Đang nuôi ×${owned.length}`
+                      : `Trứng ×${eggCount}`}
                 </span>
               )}
               <span className="block aspect-square w-full">
@@ -1264,7 +1978,23 @@ function AlbumPanel({ game }: { game: GameState }) {
                 {discovered ? species.name : "???"}
               </span>
               {discovered ? (
-                <RarityBadge speciesId={species.id} />
+                <span className="flex flex-wrap items-center justify-center gap-1">
+                  <RarityBadge speciesId={species.id} />
+                  {owned.length > 0 && (
+                    <span className="inline-flex rounded-full bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] font-extrabold whitespace-nowrap">
+                      ×{owned.length} bé
+                    </span>
+                  )}
+                  {eggCount > 0 && (
+                    <span className="inline-flex rounded-full bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] font-extrabold whitespace-nowrap">
+                      Trứng ×{eggCount}
+                    </span>
+                  )}
+                </span>
+              ) : eggCount > 0 ? (
+                <span className="inline-flex rounded-full bg-[var(--amber)] px-2 py-0.5 text-[11px] font-extrabold whitespace-nowrap text-[#4a2c00]">
+                  Có trứng ×{eggCount}
+                </span>
               ) : (
                 <span className="inline-flex rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[11px] font-extrabold whitespace-nowrap text-[var(--dim)]">
                   Chưa gặp
@@ -1278,7 +2008,7 @@ function AlbumPanel({ game }: { game: GameState }) {
         {selectedDiscovered ? (
           <div className="flex items-center gap-4">
             <div className="h-28 w-28 shrink-0">
-              <PetPortrait speciesId={selected.id} stage={game.pet.speciesId === selected.id ? game.pet.stage : 4} />
+              <PetPortrait speciesId={selected.id} stage={selectedOwned[0]?.stage ?? 4} />
             </div>
             <div className="min-w-0">
               <h3 className="flex flex-wrap items-center gap-2 font-[family-name:var(--font-display)] text-xl font-extrabold">
@@ -1287,16 +2017,24 @@ function AlbumPanel({ game }: { game: GameState }) {
               </h3>
               <p className="text-sm font-semibold text-[var(--dim)]">Hệ {selected.element}</p>
               <p className="mt-1 text-[15px]">{selected.trait}</p>
-              {game.pet.speciesId === selected.id && (
-                <p className="mt-1 text-sm font-bold text-[var(--accent)]">
-                  {game.pet.name} đang là {STAGE_NAMES[game.pet.stage]} · đã ăn {game.pet.meals} bữa
+              {selectedOwned.map((member) => (
+                <p key={member.id} className="mt-1 text-sm font-bold text-[var(--accent)]">
+                  {member.id === main.id ? "★ " : ""}
+                  {member.name} · {STAGE_NAMES[member.stage]} · {member.meals} bữa · {member.xp} XP ·{" "}
+                  {member.location === "party" ? "trong đội" : "trong hộp"}
+                </p>
+              ))}
+              {selectedEggs > 0 && (
+                <p className="mt-1 text-sm font-bold">
+                  Đang có {selectedEggs} trứng loài này trong tổ — vào Đội pet để ấp.
                 </p>
               )}
             </div>
           </div>
         ) : (
           <p className="text-center text-[15px] text-[var(--dim)]">
-            Loài này vẫn còn là bí ẩn. Khi pet hiện tại ra đi và Anh nhận trứng mới, biết đâu sẽ bốc trúng nó!
+            Loài này vẫn còn là bí ẩn. Đánh quái để rớt trứng nuôi song song, biết đâu trứng trong tổ
+            chính là loài này — ấp nở mới biết chắc!
           </p>
         )}
       </section>
@@ -1307,7 +2045,20 @@ function AlbumPanel({ game }: { game: GameState }) {
 // ---------- collection ----------
 function CollectionPanel({ game }: { game: GameState }) {
   const [query, setQuery] = useState("");
-  const learnedEntries = WORDS.filter((w) => game.learned.includes(w.word));
+  const [learnedEntries, setLearnedEntries] = useState<WordEntry[]>(() =>
+    game.learned.map((name) => wordByName(name)).filter((e): e is WordEntry => e !== undefined),
+  );
+  const learnedKey = game.learned.join(",");
+  useEffect(() => {
+    let alive = true;
+    void loadWords(game.learned).then((entries) => {
+      if (alive) setLearnedEntries(entries);
+    });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [learnedKey]);
   const filtered = learnedEntries.filter(
     (w) =>
       w.word.toLowerCase().includes(query.toLowerCase()) ||
@@ -1372,6 +2123,8 @@ function SettingsPanel({
   onImportState,
   onResetLocal,
   setToast,
+  trigger,
+  onEggDrop,
 }: {
   game: GameState;
   today: string;
@@ -1379,11 +2132,14 @@ function SettingsPanel({
   onImportState: (imported: GameState) => { ok: boolean };
   onResetLocal: () => GameState;
   setToast: (s: string) => void;
+  trigger: (t: ArenaEffect) => void;
+  onEggDrop: (egg: EggItem) => void;
 }) {
+  const main = mainPet(game);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [confirmStarve, setConfirmStarve] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [petName, setPetName] = useState(game.pet.name);
+  const [petName, setPetName] = useState(main.name);
   const [exportText, setExportText] = useState("");
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState("");
@@ -1448,11 +2204,11 @@ function SettingsPanel({
     const result = onImportState(imported);
     setPendingImport(null);
     setImportText("");
-    setPetName(imported.pet.name);
-    const species = speciesById(imported.pet.speciesId);
+    setPetName(mainPet(imported).name);
+    const species = speciesById(mainPet(imported).speciesId);
     setToast(
       result.ok
-        ? `Đã khôi phục tiến độ: pet ${imported.pet.name} (${species.name}), ${imported.learned.length} từ đã học, ${imported.totalXp} XP.`
+        ? `Đã khôi phục tiến độ: pet chính ${mainPet(imported).name} (${species.name}), đội ${partyPets(imported).length} pet, ${imported.eggs.length} trứng trong tổ, ${imported.learned.length} từ đã học, ${imported.totalXp} XP.`
         : "Đã nạp bản sao lưu nhưng chưa lưu được vào máy này — xem cảnh báo ở đầu trang.",
     );
   };
@@ -1464,7 +2220,7 @@ function SettingsPanel({
       <section className="glass-panel rounded-3xl p-4" aria-label="Dữ liệu lưu trên máy này">
         <h3 className="font-[family-name:var(--font-display)] text-lg font-bold">Dữ liệu lưu trên máy này</h3>
         <p className="mt-1 text-sm text-[var(--dim)]">
-          Game không dùng máy chủ hay database. Pet, album, XP, từ đã học, chuỗi ngày và cài đặt giọng đọc
+          Game không dùng máy chủ hay database. Đội pet, hộp pet, tổ trứng, bộ đếm bảo hiểm, album, XP, từ đã học, chuỗi ngày và cài đặt giọng đọc
           chỉ lưu trong bộ nhớ local của trình duyệt trên thiết bị này (khóa{" "}
           <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs font-bold">{STORAGE_KEY}</code>).
           Xóa dữ liệu trình duyệt, đổi máy hoặc đổi trình duyệt sẽ mất tiến độ nếu Anh chưa xuất sao lưu.
@@ -1549,8 +2305,10 @@ function SettingsPanel({
           {pendingImport && (
             <div className="pop-in mt-2.5 rounded-2xl bg-[var(--surface-2)] p-3.5">
               <p className="text-sm font-semibold">
-                Bản sao lưu hợp lệ: pet {pendingImport.state.pet.name} (
-                {speciesById(pendingImport.state.pet.speciesId).name}),{" "}
+                Bản sao lưu hợp lệ: pet chính {mainPet(pendingImport.state).name} (
+                {speciesById(mainPet(pendingImport.state).speciesId).name}), đội{" "}
+                {partyPets(pendingImport.state).length} pet, {pendingImport.state.eggs.length} trứng
+                trong tổ,{" "}
                 {pendingImport.state.learned.length} từ đã học, {pendingImport.state.totalXp} XP, chuỗi{" "}
                 {pendingImport.state.streak} ngày
                 {pendingImport.savedAt
@@ -1639,24 +2397,30 @@ function SettingsPanel({
         </div>
       </section>
 
-      <section className="glass-panel rounded-3xl p-4" aria-label="Tên pet">
-        <h3 className="font-[family-name:var(--font-display)] text-lg font-bold">Tên pet</h3>
+      <section className="glass-panel rounded-3xl p-4" aria-label="Tên pet chính">
+        <h3 className="font-[family-name:var(--font-display)] text-lg font-bold">Tên pet chính ({main.name})</h3>
+        <p className="mt-1 text-sm text-[var(--dim)]">Đổi tên từng bé trong Đội pet; ô này đổi tên pet chính đang đứng đầu trận.</p>
         <form
           className="mt-2 flex gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            const name = petName.trim().slice(0, 20);
+            const name = petName.trim().slice(0, 24);
             if (name) {
-              update((g) => ({ ...g, pet: { ...g.pet, name } }));
+              update((g) => ({
+                ...g,
+                pets: g.pets.map((member) =>
+                  member.id === g.mainPetId ? { ...member, name } : member,
+                ),
+              }));
               setToast(`Pet giờ tên là ${name}.`);
             }
           }}
         >
           <input
-            aria-label="Tên pet"
+            aria-label="Tên pet chính"
             value={petName}
             onChange={(e) => setPetName(e.target.value)}
-            maxLength={20}
+            maxLength={24}
             className="min-w-0 flex-1 rounded-2xl border-2 border-[var(--border)] bg-[var(--surface-2)] px-4 py-3 font-bold outline-none focus:border-[var(--accent)]"
           />
           <button type="submit" className="shrink-0 rounded-2xl bg-[var(--accent)] px-5 font-bold text-[var(--on-accent)]">
@@ -1668,23 +2432,65 @@ function SettingsPanel({
       <section className="glass-panel rounded-3xl p-4" aria-label="Dữ liệu và mô phỏng">
         <h3 className="font-[family-name:var(--font-display)] text-lg font-bold">Tiến độ & mô phỏng</h3>
         <p className="mt-1 text-sm text-[var(--dim)]">
-          Bộ hiện có {WORDS.length} từ ({WORDS.filter((w) => w.category === "general").length} chung +{" "}
-          {WORDS.filter((w) => w.category === "it").length} IT) trên mục tiêu {TARGET_WORDS.toLocaleString("vi-VN")}{" "}
-          từ. Tiến độ tự lưu vào bộ nhớ local của máy này sau mỗi thay đổi.
+          Bộ đủ {TOTAL_WORDS.toLocaleString("vi-VN")} từ ({GENERAL_COUNT.toLocaleString("vi-VN")} chung A1–B2 +{" "}
+          {IT_COUNT.toLocaleString("vi-VN")} IT/công việc) trong {TOTAL_DAYS} ngày, mỗi ngày 10 từ mới (7 chung + 3 IT).
+          Dữ liệu chia theo cụm 30 ngày và tải dần khi cần. Tiến độ tự lưu vào bộ nhớ local của máy này sau mỗi thay đổi.
         </p>
         <div className="mt-3 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              const drop = rollEggDrop(game, false, today, "normal");
+              if (drop.egg) {
+                const egg = drop.egg;
+                update((g) => ({ ...g, eggs: [...g.eggs, egg], pityCounter: 0 }));
+                trigger("eggWobble");
+                onEggDrop(egg);
+              }
+            }}
+            className="w-full rounded-2xl bg-[var(--surface-2)] px-4 py-3 font-bold"
+          >
+            Mô phỏng quái rớt trứng (vào tổ trứng)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const drop = rollEggDrop(game, true, today, "boss");
+              if (drop.egg) {
+                const egg = drop.egg;
+                update((g) => ({ ...g, eggs: [...g.eggs, egg], pityCounter: 0 }));
+                trigger("eggWobble");
+                onEggDrop(egg);
+              }
+            }}
+            className="w-full rounded-2xl bg-[var(--surface-2)] px-4 py-3 font-bold"
+          >
+            Mô phỏng Boss rớt trứng
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              update((g) => ({ ...g, pityCounter: EGG_PITY_LIMIT - 1 }));
+              setToast(
+                `Đã đặt bảo hiểm ở ${EGG_PITY_LIMIT - 1}/${EGG_PITY_LIMIT} — hạ quái tiếp theo chắc chắn rớt trứng bảo hiểm.`,
+              );
+            }}
+            className="w-full rounded-2xl bg-[var(--surface-2)] px-4 py-3 font-bold"
+          >
+            Mô phỏng bảo hiểm: đặt bộ đếm {EGG_PITY_LIMIT - 1}/{EGG_PITY_LIMIT}
+          </button>
           {!confirmStarve ? (
             <button
               type="button"
               onClick={() => setConfirmStarve(true)}
               className="w-full rounded-2xl bg-[var(--surface-2)] px-4 py-3 font-bold"
             >
-              Mô phỏng bỏ đói pet 5 ngày
+              Mô phỏng bỏ đói cả đội 5 ngày
             </button>
           ) : (
             <div className="pop-in rounded-2xl bg-[var(--surface-2)] p-3.5">
               <p className="text-sm font-semibold">
-                Pet sẽ chết vì quá 4 ngày không ăn (tiến độ từ vựng vẫn giữ). Chắc chắn chứ?
+                Cả đội trong sân sẽ chết vì quá 4 ngày không ăn chung (trứng trong tổ, pet trong hộp và tiến độ từ vựng vẫn giữ). Chắc chắn chứ?
               </p>
               <div className="mt-2.5 flex gap-2">
                 <button
@@ -1693,7 +2499,7 @@ function SettingsPanel({
                     setConfirmStarve(false);
                     update((g) =>
                       ensureToday(
-                        { ...g, pet: { ...g.pet, lastFedDate: addDays(today, -5) }, session: { ...g.session, phase: "home" } },
+                        { ...g, lastFedDate: addDays(today, -5), session: { ...g.session, phase: "home" } },
                         today,
                       ),
                     );
@@ -1707,7 +2513,7 @@ function SettingsPanel({
                   onClick={() => setConfirmStarve(false)}
                   className="flex-1 rounded-xl bg-[var(--surface)] px-4 py-2.5 font-bold"
                 >
-                  Thôi, thương pet
+                  Thôi, thương cả đội
                 </button>
               </div>
             </div>
@@ -1723,7 +2529,7 @@ function SettingsPanel({
           ) : (
             <div className="pop-in rounded-2xl bg-[var(--surface-2)] p-3.5">
               <p className="text-sm font-semibold">
-                Xóa toàn bộ tiến độ, pet và từ đã học khỏi máy này? Nếu chưa xuất sao lưu thì không khôi
+                Xóa toàn bộ tiến độ, đội pet, tổ trứng và từ đã học khỏi máy này? Nếu chưa xuất sao lưu thì không khôi
                 phục lại được.
               </p>
               <div className="mt-2.5 flex gap-2">
@@ -1732,11 +2538,11 @@ function SettingsPanel({
                   onClick={() => {
                     setConfirmReset(false);
                     const fresh = onResetLocal();
-                    setPetName(fresh.pet.name);
+                    setPetName(mainPet(fresh).name);
                     setExportText("");
                     setImportText("");
                     setPendingImport(null);
-                    const species = speciesById(fresh.pet.speciesId);
+                    const species = speciesById(mainPet(fresh).speciesId);
                     setToast(
                       `Đã xóa tiến độ local và bắt đầu lại! Trứng mới là loài ${species.name} (${RARITY_META[species.rarity].label}).`,
                     );

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import Phaser from "phaser";
 import { speciesById, type SpeciesDef } from "./species";
-import { wordByName } from "./words";
+import { categoryOf } from "./words";
 
 // Phaser arena: one of 20 pet species (egg → legend) vs word monsters drawn
 // from 36 archetypes. Characters are drawn once into supersampled canvas
@@ -21,14 +21,16 @@ export type ArenaEffect =
   | "monsterDie"
   | "feed"
   | "evolve"
-  | "eggWobble";
+  | "eggWobble"
+  | "eggDrop";
 
 export type PetMood = "idle" | "hungry" | "happy" | "dead";
 
 export interface ArenaProps {
-  petSpecies: string; // species id from species.ts
+  petSpecies: string; // main pet species id from species.ts
   petStage: number; // 0 egg, 1 baby, 2 child, 3 teen, 4 legend
   petMood: PetMood;
+  companions?: Array<{ speciesId: string; stage: number }>; // up to 2 party companions
   monsterSeed: string | null; // word the monster embodies
   monsterBoss?: boolean; // larger crowned variant (final monster of a part)
   effect: { type: ArenaEffect; nonce: number };
@@ -1887,8 +1889,7 @@ function drawMonster(
   scale: number,
   blink: boolean,
 ) {
-  const entry = wordByName(seed);
-  const category = entry?.category ?? "general";
+  const category = categoryOf(seed);
   const arch = monsterArchetypeFor(seed, category);
   const hash = hashCode(seed);
   const palette = arch.palettes[Math.floor(hash / 11) % arch.palettes.length] ?? arch.palettes[0]!;
@@ -2890,6 +2891,11 @@ class ArenaScene extends Phaser.Scene {
   private monAura!: Phaser.GameObjects.Image;
   private petBox!: Phaser.GameObjects.Container;
   private petSprite!: Phaser.GameObjects.Image;
+  private compBoxes: Phaser.GameObjects.Container[] = [];
+  private compSprites: Phaser.GameObjects.Image[] = [];
+  private compShadows: Phaser.GameObjects.Image[] = [];
+  private compParams: Array<{ speciesId: string; stage: number }> = [];
+  private supportCount = 0;
   private petShadow!: Phaser.GameObjects.Image;
   private petReflect!: Phaser.GameObjects.Image;
   private monBox!: Phaser.GameObjects.Container;
@@ -2939,14 +2945,59 @@ class ArenaScene extends Phaser.Scene {
     this.monReflect = this.add.image(0, 0, "spark").setOrigin(0.5, 0).setFlipY(true).setAlpha(0.13).setTint(0x9a8fe8).setDepth(5).setVisible(false);
     this.petSprite = this.add.image(0, 0, "pet-egg").setOrigin(0.5, 1);
     this.petBox = this.add.container(0, 0, [this.petSprite]).setDepth(6);
+    // Party companions: smaller pets flanking the main pet.
+    for (let i = 0; i < 2; i++) {
+      const shadow = this.add.image(0, 0, "shadow").setAlpha(0.38).setDepth(4).setVisible(false);
+      const sprite = this.add.image(0, 0, "pet-egg").setOrigin(0.5, 1);
+      const box = this.add.container(0, 0, [sprite]).setDepth(5).setVisible(false);
+      this.compShadows.push(shadow);
+      this.compSprites.push(sprite);
+      this.compBoxes.push(box);
+      this.tweens.add({
+        targets: sprite,
+        y: -5,
+        duration: 820 + i * 170,
+        yoyo: true,
+        repeat: -1,
+        ease: "Sine.easeInOut",
+        delay: i * 260,
+      });
+    }
     this.monSprite = this.add.image(0, 0, "spark").setOrigin(0.5, 1);
     this.monBox = this.add.container(0, 0, [this.monSprite]).setDepth(6).setVisible(false);
     this.rays = this.add.graphics().setDepth(7).setVisible(false);
     this.rings = this.add.graphics().setDepth(7).setVisible(false);
     this.slash = this.add.graphics().setDepth(8).setVisible(false);
 
-    this.hearts = this.add.particles(0, 0, "heart", {
-      emitting: false,
+    // Phaser >=3.60 replaced ParticleEmitterManager with a direct emitter:
+    // add.particles(x, y, texture, config). Older Phaser (artifact runtime)
+    // uses add.particles(texture).createEmitter(config). Support both so the
+    // same source builds/runs in the artifact and the standalone Vite app.
+    const makeEmitter = (
+      texture: string,
+      config: Record<string, unknown>,
+    ): Phaser.GameObjects.Particles.ParticleEmitter => {
+      const minor = Number(Phaser.VERSION.split(".")[1] ?? 0);
+      const add = this.add as unknown as {
+        particles: (...args: unknown[]) => {
+          createEmitter?: (cfg: Record<string, unknown>) => Phaser.GameObjects.Particles.ParticleEmitter;
+          setDepth: (depth: number) => void;
+        };
+      };
+      if (minor >= 60) {
+        const emitter = add.particles(0, 0, texture, config) as unknown as Phaser.GameObjects.Particles.ParticleEmitter & {
+          setDepth: (depth: number) => void;
+        };
+        emitter.setDepth(9);
+        return emitter;
+      }
+      const manager = add.particles(texture);
+      const emitter = manager.createEmitter!(config);
+      manager.setDepth(9);
+      return emitter;
+    };
+    this.hearts = makeEmitter("heart", {
+      on: false,
       speed: { min: 30, max: 95 },
       angle: { min: 240, max: 300 },
       lifespan: 1150,
@@ -2955,9 +3006,8 @@ class ArenaScene extends Phaser.Scene {
       gravityY: -65,
       rotate: { min: -30, max: 30 },
     });
-    this.hearts.setDepth(9);
-    this.sparks = this.add.particles(0, 0, "spark", {
-      emitting: false,
+    this.sparks = makeEmitter("spark", {
+      on: false,
       speed: { min: 60, max: 260 },
       lifespan: 680,
       scale: { start: 1.15, end: 0 },
@@ -2966,16 +3016,14 @@ class ArenaScene extends Phaser.Scene {
       tint: [0xffe66d, 0xffffff, 0xffb340, 0xff5d73],
       blendMode: "ADD",
     });
-    this.sparks.setDepth(9);
-    this.poof = this.add.particles(0, 0, "poof", {
-      emitting: false,
+    this.poof = makeEmitter("poof", {
+      on: false,
       speed: { min: 25, max: 115 },
       lifespan: 780,
       scale: { start: 0.55, end: 1.6 },
       alpha: { start: 0.75, end: 0 },
       gravityY: -35,
     });
-    this.poof.setDepth(9);
 
     // Ambient fireflies / dust motes drifting through the arena.
     if (!this.reducedMotion) {
@@ -3046,9 +3094,11 @@ class ArenaScene extends Phaser.Scene {
         if (this.petParams.stage === 0 || this.petParams.mood === "dead" || this.petParams.mood === "hungry") return;
         this.petBlink = true;
         this.refreshPetTexture();
+        this.refreshCompanionTextures();
         this.time.delayedCall(150, () => {
           this.petBlink = false;
           this.refreshPetTexture();
+          this.refreshCompanionTextures();
         });
       },
     });
@@ -3113,15 +3163,29 @@ class ArenaScene extends Phaser.Scene {
     const monSize = actorSize * (this.monParams?.boss ? 1.18 : 1);
     this.petSprite.setDisplaySize(actorSize, actorSize);
     this.monSprite.setDisplaySize(monSize, monSize);
-    this.petBox.setPosition(w * 0.26, groundY);
+    const hasMonster = this.monParams !== null;
+    const mainX = hasMonster ? w * 0.26 : this.compParams.length > 0 ? w * 0.36 : w * 0.26;
+    this.petBox.setPosition(mainX, groundY);
     this.monBox.setPosition(w * 0.74, groundY);
-    this.petShadow.setPosition(w * 0.26, groundY + 4).setDisplaySize(actorSize * 0.64, actorSize * 0.16);
+    // Companions stand smaller beside the main pet (home and arena alike).
+    const compSize = actorSize * 0.56;
+    const compXs = hasMonster ? [w * 0.085, w * 0.435] : [w * 0.13, w * 0.59];
+    this.compBoxes.forEach((box, i) => {
+      const visible = i < this.compParams.length;
+      box.setVisible(visible).setPosition(compXs[i] ?? w * 0.1, groundY);
+      this.compSprites[i]?.setDisplaySize(compSize, compSize);
+      this.compShadows[i]
+        ?.setVisible(visible)
+        .setPosition(compXs[i] ?? w * 0.1, groundY + 4)
+        .setDisplaySize(compSize * 0.64, compSize * 0.16);
+    });
+    this.petShadow.setPosition(mainX, groundY + 4).setDisplaySize(actorSize * 0.64, actorSize * 0.16);
     this.monShadow.setPosition(w * 0.74, groundY + 4).setDisplaySize(monSize * 0.64, monSize * 0.16);
-    this.petReflect.setPosition(w * 0.26, groundY + 3).setDisplaySize(actorSize, actorSize * 0.36);
+    this.petReflect.setPosition(mainX, groundY + 3).setDisplaySize(actorSize, actorSize * 0.36);
     this.monReflect.setPosition(w * 0.74, groundY + 3).setDisplaySize(monSize, monSize * 0.36);
     const petAuraSize = actorSize * 1.9;
     this.petAura
-      .setPosition(w * 0.26, groundY - actorSize * 0.46)
+      .setPosition(mainX, groundY - actorSize * 0.46)
       .setDisplaySize(petAuraSize, petAuraSize)
       .setData("baseScale", this.petAura.scaleX);
     const monAuraSize = monSize * 2;
@@ -3129,8 +3193,8 @@ class ArenaScene extends Phaser.Scene {
       .setPosition(w * 0.74, groundY - monSize * 0.46)
       .setDisplaySize(monAuraSize, monAuraSize)
       .setData("baseScale", this.monAura.scaleX);
-    this.rays.setPosition(w * 0.26, groundY - actorSize * 0.45);
-    this.rings.setPosition(w * 0.26, groundY - actorSize * 0.45);
+    this.rays.setPosition(mainX, groundY - actorSize * 0.45);
+    this.rings.setPosition(mainX, groundY - actorSize * 0.45);
     for (const fly of this.fireflies) {
       if (fly.x > w) fly.x = Math.random() * w;
       if (fly.y > h) fly.y = Math.random() * h * 0.8;
@@ -3226,8 +3290,7 @@ class ArenaScene extends Phaser.Scene {
   private themeFor(seed: string | null, boss: boolean): ArenaTheme {
     if (!seed) return "night";
     if (boss) return "volcano";
-    const entry = wordByName(seed);
-    if (entry?.category === "it") return "cyber";
+    if (categoryOf(seed) === "it") return "cyber";
     const themes: ArenaTheme[] = ["forest", "ocean", "ice", "night"];
     return themes[hashCode(seed) % themes.length] ?? "night";
   }
@@ -3624,6 +3687,30 @@ class ArenaScene extends Phaser.Scene {
     this.layout();
   }
 
+  setCompanions(list: Array<{ speciesId: string; stage: number }>) {
+    this.compParams = list.slice(0, 2);
+    if (!this.ready) return;
+    this.refreshCompanionTextures();
+    this.layout();
+  }
+
+  private refreshCompanionTextures() {
+    if (!this.ready) return;
+    this.compParams.forEach((comp, i) => {
+      const sprite = this.compSprites[i];
+      if (!sprite) return;
+      const blink = this.petBlink && comp.stage > 0;
+      const key = `pet-${comp.speciesId}-${comp.stage}-idle${blink ? "-blink" : ""}`;
+      if (!this.textures.exists(key)) {
+        this.makeCanvasTexture(key, TEX, TEX, (ctx) => {
+          drawPet(ctx, TEX / 2, TEX - 24, speciesById(comp.speciesId), comp.stage, "idle", DRAW_SCALE, blink, false);
+        });
+      }
+      this.trackTexture(this.petTexCache, key, 14);
+      sprite.setTexture(key);
+    });
+  }
+
   private monsterTextureKey() {
     if (!this.monParams) return "";
     return `mon-${this.monParams.seed}-${this.monParams.boss ? "boss" : "std"}${this.monBlink ? "-blink" : ""}`;
@@ -3756,7 +3843,7 @@ class ArenaScene extends Phaser.Scene {
   playEffect(type: ArenaEffect) {
     if (!this.ready || type === "none") return;
     const w = this.scale.width;
-    const petHome = { x: w * 0.26, y: this.petBox.y };
+    const petHome = { x: this.petBox.x, y: this.petBox.y };
     const monHome = { x: w * 0.74, y: this.monBox.y };
     const sp = speciesById(this.petParams.species);
     const petAccent = parseInt(sp.colors.accent.replace("#", ""), 16);
@@ -3786,6 +3873,30 @@ class ArenaScene extends Phaser.Scene {
                 this.monSprite.setTintFill(0xffffff);
                 this.sparks.explode(this.fxCount(20), monHome.x, monHome.y - 78);
                 this.slashTrail(monHome.x - 6, monHome.y - 80, petAccent, false);
+                // Companion support: visual-only hop + sparkle on alternate hits.
+                this.supportCount++;
+                if (this.compParams.length > 0 && this.supportCount % 2 === 0) {
+                  const idx = (this.supportCount / 2 - 1) % this.compParams.length;
+                  const box = this.compBoxes[idx];
+                  if (box && box.visible) {
+                    const homeX = box.x;
+                    const homeY = box.y;
+                    this.tweens.add({
+                      targets: box,
+                      x: homeX + (monHome.x - homeX) * 0.45,
+                      y: homeY - 46,
+                      angle: 8,
+                      duration: 190,
+                      yoyo: true,
+                      ease: "Quad.easeOut",
+                      onYoyo: () => {
+                        this.sparks.explode(this.fxCount(8), monHome.x - 30, monHome.y - 92);
+                        this.floatText(box.x, homeY - 118, "Hỗ trợ!", "#b8f3ff", 17);
+                      },
+                      onComplete: () => box.setPosition(homeX, homeY).setAngle(0),
+                    });
+                  }
+                }
                 this.floatText(monHome.x, monHome.y - 168, "+10 XP", "#ffe66d", 25);
                 this.tweens.add({
                   targets: this.monBox,
@@ -3949,6 +4060,13 @@ class ArenaScene extends Phaser.Scene {
         }
         break;
       }
+      case "eggDrop": {
+        this.sparks.explode(this.fxCount(30), monHome.x, monHome.y - 84);
+        this.hearts.explode(this.fxCount(8), monHome.x, monHome.y - 110);
+        this.floatText(monHome.x, monHome.y - 188, "RỚT TRỨNG!", "#ffd23f", 30);
+        if (!this.reducedMotion) this.cameras.main.shake(120, 0.003);
+        break;
+      }
       case "eggWobble": {
         this.sparks.explode(this.fxCount(6), petHome.x, petHome.y - 96);
         this.tweens.add({
@@ -3967,11 +4085,11 @@ class ArenaScene extends Phaser.Scene {
   }
 }
 
-export function Arena({ petSpecies, petStage, petMood, monsterSeed, monsterBoss = false, effect }: ArenaProps) {
+export function Arena({ petSpecies, petStage, petMood, companions = [], monsterSeed, monsterBoss = false, effect }: ArenaProps) {
   const parentRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<ArenaScene | null>(null);
-  const propsRef = useRef({ petSpecies, petStage, petMood, monsterSeed, monsterBoss });
-  propsRef.current = { petSpecies, petStage, petMood, monsterSeed, monsterBoss };
+  const propsRef = useRef({ petSpecies, petStage, petMood, companions, monsterSeed, monsterBoss });
+  propsRef.current = { petSpecies, petStage, petMood, companions, monsterSeed, monsterBoss };
 
   useEffect(() => {
     if (!parentRef.current) return;
@@ -3980,6 +4098,7 @@ export function Arena({ petSpecies, petStage, petMood, monsterSeed, monsterBoss 
     scene.onReady = () => {
       const p = propsRef.current;
       scene.setPet(p.petSpecies, p.petStage, p.petMood);
+      scene.setCompanions(p.companions);
       scene.setMonster(p.monsterSeed, p.monsterBoss);
     };
     const game = new Phaser.Game({
@@ -4005,6 +4124,12 @@ export function Arena({ petSpecies, petStage, petMood, monsterSeed, monsterBoss 
   useEffect(() => {
     sceneRef.current?.setPet(petSpecies, petStage, petMood);
   }, [petSpecies, petStage, petMood]);
+
+  const companionsKey = companions.map((c) => `${c.speciesId}:${c.stage}`).join(",");
+  useEffect(() => {
+    sceneRef.current?.setCompanions(companions);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companionsKey]);
 
   useEffect(() => {
     sceneRef.current?.setMonster(monsterSeed, monsterBoss);

@@ -143,6 +143,27 @@ button:not(:disabled):active {
   button:not(:disabled):active { transform: none; }
 }
 
+/* Egg-drop reveal: egg bounces in with a rarity glow. */
+@keyframes egg-drop-in {
+  0% { transform: translateY(-46px) scale(0.6) rotate(-8deg); opacity: 0; }
+  55% { transform: translateY(4px) scale(1.08) rotate(4deg); opacity: 1; }
+  75% { transform: translateY(-8px) scale(0.98) rotate(-2deg); }
+  100% { transform: translateY(0) scale(1) rotate(0deg); opacity: 1; }
+}
+.egg-drop-in {
+  animation: egg-drop-in 0.65s cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+@keyframes egg-glow-pulse {
+  0%, 100% { filter: drop-shadow(0 0 6px var(--egg-glow, rgba(255, 210, 63, 0.8))); }
+  50% { filter: drop-shadow(0 0 18px var(--egg-glow, rgba(255, 210, 63, 0.95))); }
+}
+.egg-glow {
+  animation: egg-glow-pulse 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .egg-drop-in, .egg-glow { animation: none; }
+}
+
 /* Safe-area helper for the bottom tab bar (standalone build). */
 @utility pb-safe {
   padding-bottom: env(safe-area-inset-bottom);

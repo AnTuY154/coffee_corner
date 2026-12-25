@@ -3,9 +3,13 @@
 Game học từ vựng tiếng Anh mỗi ngày trên điện thoại: nhận một quả trứng pet
 ngẫu nhiên (20 loài, độ hiếm Thường/Hiếm/Sử thi/Huyền thoại), mỗi ngày ôn
 luyện đấu quái từ cũ và gặp 10 quái từ mới. Hoàn thành cả hai phần để cho
-pet ăn và tiến hóa; quá 4 ngày không cho ăn pet sẽ chết và phải nuôi lại từ
-trứng (tiến độ từ vựng vẫn giữ). Sai một câu mất 1 tim, có 5 tim; hết tim
-thì học lại từ sai hoặc đánh lại từ đầu.
+cả đội pet ăn và tiến hóa; quá 4 ngày không cho ăn cả đội trong sân sẽ chết
+và phải nuôi lại từ trứng khởi đầu (tiến độ từ vựng vẫn giữ). Sai một câu
+mất 1 tim, có 5 tim; hết tim thì học lại từ sai hoặc đánh lại từ đầu.
+Đánh quái thi thoảng rớt trứng (quái thường 8%, Boss 25%, bảo hiểm chắc chắn
+ở quái thứ 30 không rớt): trứng vào tổ, chọn 1 trứng để ấp, nở sau bữa ăn
+tiếp theo và nuôi song song tối đa 3 pet trong đội (pet dư vào hộp, đổi pet
+chính/đổi chỗ trong tab Đội pet).
 
 - **Phaser** vẽ đấu trường, pet và 36 kiểu quái (cuối mỗi phần là Boss).
 - **React + Tailwind CSS** cho câu hỏi, nút bấm và nhập chữ.
@@ -66,7 +70,9 @@ src/
   game/
     Arena.tsx               đấu trường Phaser: pet, quái, hiệu ứng
     species.ts              20 loài pet, độ hiếm, bốc trứng ngẫu nhiên
-    words.ts                bộ từ vựng (150 từ/15 ngày, mục tiêu 3.600)
+    words.ts                index + tải lười dữ liệu từ vựng
+    word-index.ts           index nhẹ 3.600 từ (tên + metadata)
+    data/chunk-01..12.ts    entry đầy đủ, mỗi chunk 30 ngày/300 từ
     state.ts                luật game: phiên học, đói/chết, câu hỏi
     storage.ts              lưu localStorage, chuyển đổi save cũ,
                             xuất/nhập sao lưu JSON
@@ -75,7 +81,13 @@ src/
 
 ## Bộ từ vựng
 
-Bản hiện tại đóng gói 150 từ cho 15 ngày (105 từ chung + 45 từ IT, mỗi
-ngày 7 chung + 3 IT) trên mục tiêu 3.600 từ (2.520 chung + 1.080 IT).
-Thêm từ bằng cách bổ sung mục vào `src/game/words.ts` theo cùng định
-dạng; tiến độ người học không bị ảnh hưởng.
+Đủ 3.600 từ: 2.520 từ chung A1–B2 + 1.080 từ IT/công việc, học trong
+360 ngày (mỗi ngày 7 chung + 3 IT). Mỗi mục có IPA, loại từ, nghĩa tiếng
+Việt, chủ đề/icon, cấp độ, ví dụ EN/VI, cụm đi kèm và mẹo nhớ. Dữ liệu
+chia 12 chunk × 30 ngày, tải lười theo buổi học và được service worker
+cache để dùng offline sau lần tải đầu. Kiểm định dataset:
+
+```bash
+node tools/validate-vocab.mjs
+# total=3600 general=2520 it=1080 unique=3600 days=360 — VALIDATION PASS
+```

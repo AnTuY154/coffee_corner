@@ -5,14 +5,17 @@
 // caches dictionary-audio URL choices. Export/import JSON in Settings is
 // the way to move progress to another device or browser.
 
-import { WORDS } from "./words";
+import { WORD_NAMES } from "./words";
 import {
   ensureToday,
   initialState,
   migrateState,
+  type EggItem,
   type GameState,
+  type PetState,
   type Phase,
 } from "./state";
+import { SPECIES } from "./species";
 
 export const STORAGE_KEY = "wordquest-pet:v1";
 export const AUDIO_STORAGE_KEY = "wordquest-pet:audio:v1";
@@ -21,12 +24,12 @@ export const AUDIO_STORAGE_KEY = "wordquest-pet:audio:v1";
 export const LEGACY_STORAGE_KEY = "pet-vocab-game-state-v1";
 export const LEGACY_AUDIO_STORAGE_KEY = "pet-vocab-audio-cache-v1";
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2; // v1 = single pet; v2 = party + egg nest (v1 still readable)
 const APP_ID = "wordquest-pet";
 
 interface BackupEnvelope {
   app: typeof APP_ID;
-  schemaVersion: typeof SCHEMA_VERSION;
+  schemaVersion: number;
   savedAt: string;
   state: GameState;
 }
@@ -50,7 +53,7 @@ const SAVE_ERROR_MESSAGE =
   "Không lưu được tiến độ trên máy này — bộ nhớ trình duyệt có thể đã đầy hoặc đang chặn lưu trữ (chế độ riêng tư). Hãy xuất file sao lưu trong Cài đặt để không mất tiến độ.";
 
 // ---------- validation ----------
-const KNOWN_WORDS = new Set(WORDS.map((w) => w.word));
+const KNOWN_WORDS = new Set(WORD_NAMES);
 const PHASES: Phase[] = [
   "home",
   "review",
@@ -79,34 +82,152 @@ function isWordList(value: unknown): value is string[] {
   );
 }
 
-/**
- * Validate an unknown value as a GameState and rebuild a clean copy with
- * only known fields. Lenient about pet.speciesId / discoveredSpecies so
- * saves from before species existed still migrate (migrateState assigns a
- * species once). Returns null when the shape is not a usable game state.
- */
-function validateGameState(value: unknown): GameState | null {
-  if (!isRecord(value) || value.version !== 1) return null;
-  const pet = value.pet;
-  const session = value.session;
-  const settings = value.settings;
-  if (!isRecord(pet) || !isRecord(session) || !isRecord(settings)) return null;
+const KNOWN_SPECIES = new Set(SPECIES.map((sp) => sp.id));
 
+function validatePet(value: unknown): PetState | null {
+  if (!isRecord(value)) return null;
   if (
-    typeof pet.name !== "string" ||
-    pet.name.trim().length === 0 ||
-    !isNonNegInt(pet.stage) ||
-    pet.stage > 4 ||
-    !isNonNegInt(pet.meals) ||
-    !isNonNegInt(pet.generation) ||
-    pet.generation < 1 ||
-    typeof pet.bornDate !== "string" ||
-    !DATE_RE.test(pet.bornDate) ||
-    !isDateOrNull(pet.lastFedDate) ||
-    typeof pet.alive !== "boolean"
+    typeof value.id !== "string" ||
+    value.id.length === 0 ||
+    typeof value.name !== "string" ||
+    value.name.trim().length === 0 ||
+    !isNonNegInt(value.stage) ||
+    value.stage > 4 ||
+    !isNonNegInt(value.meals) ||
+    !isNonNegInt(value.generation) ||
+    value.generation < 1 ||
+    typeof value.bornDate !== "string" ||
+    !DATE_RE.test(value.bornDate) ||
+    typeof value.alive !== "boolean" ||
+    (value.location !== "party" && value.location !== "box")
   ) {
     return null;
   }
+  return {
+    id: value.id.slice(0, 80),
+    name: value.name.slice(0, 24),
+    speciesId: typeof value.speciesId === "string" ? value.speciesId : "",
+    stage: value.stage,
+    meals: value.meals,
+    xp:
+      typeof value.xp === "number" && Number.isFinite(value.xp) && value.xp >= 0
+        ? value.xp
+        : 0,
+    generation: value.generation,
+    bornDate: value.bornDate,
+    alive: value.alive,
+    location: value.location,
+  };
+}
+
+function validateEgg(value: unknown): EggItem | null {
+  if (!isRecord(value)) return null;
+  if (
+    typeof value.id !== "string" ||
+    value.id.length === 0 ||
+    typeof value.speciesId !== "string" ||
+    !KNOWN_SPECIES.has(value.speciesId) ||
+    typeof value.droppedDate !== "string" ||
+    !DATE_RE.test(value.droppedDate) ||
+    (value.source !== "normal" && value.source !== "boss" && value.source !== "pity")
+  ) {
+    return null;
+  }
+  return {
+    id: value.id.slice(0, 80),
+    speciesId: value.speciesId,
+    droppedDate: value.droppedDate,
+    source: value.source,
+  };
+}
+
+/**
+ * Validate an unknown value as a GameState and rebuild a clean copy with
+ * only known fields. Accepts v2 (party + egg nest) and v1 (single pet,
+ * converted to a one-pet party keeping species/stage/meals and seeding the
+ * pet's XP from total XP). Lenient about speciesId / discoveredSpecies so
+ * saves from before species existed still migrate. Returns null when the
+ * shape is not a usable game state.
+ */
+function validateGameState(value: unknown): GameState | null {
+  if (!isRecord(value) || (value.version !== 1 && value.version !== 2)) return null;
+  const session = value.session;
+  const settings = value.settings;
+  if (!isRecord(session) || !isRecord(settings)) return null;
+
+  // --- pets / eggs / party fields (v2 native, v1 converted) ---
+  let pets: PetState[];
+  let mainPetId: string;
+  let eggs: EggItem[] = [];
+  let incubatingEggId: string | null = null;
+  let pityCounter = 0;
+  let lastFedDate: string | null = null;
+  if (value.version === 2) {
+    if (!Array.isArray(value.pets) || value.pets.length === 0) return null;
+    const parsedPets = value.pets.map(validatePet);
+    if (parsedPets.some((pet) => pet === null)) return null;
+    pets = parsedPets as PetState[];
+    if (new Set(pets.map((pet) => pet.id)).size !== pets.length) return null;
+    if (!pets.some((pet) => pet.location === "party")) return null;
+    if (typeof value.mainPetId !== "string") return null;
+    mainPetId = value.mainPetId;
+    if (!Array.isArray(value.eggs)) return null;
+    const parsedEggs = value.eggs.map(validateEgg);
+    if (parsedEggs.some((egg) => egg === null)) return null;
+    eggs = parsedEggs as EggItem[];
+    if (new Set(eggs.map((egg) => egg.id)).size !== eggs.length) return null;
+    if (
+      !(
+        value.incubatingEggId === null ||
+        (typeof value.incubatingEggId === "string" &&
+          eggs.some((egg) => egg.id === value.incubatingEggId))
+      )
+    ) {
+      return null;
+    }
+    incubatingEggId = value.incubatingEggId as string | null;
+    if (!isNonNegInt(value.pityCounter) || value.pityCounter > 29) return null;
+    pityCounter = value.pityCounter;
+    if (!isDateOrNull(value.lastFedDate)) return null;
+    lastFedDate = value.lastFedDate;
+  } else {
+    const pet = value.pet;
+    if (!isRecord(pet)) return null;
+    if (
+      typeof pet.name !== "string" ||
+      pet.name.trim().length === 0 ||
+      !isNonNegInt(pet.stage) ||
+      pet.stage > 4 ||
+      !isNonNegInt(pet.meals) ||
+      !isNonNegInt(pet.generation) ||
+      pet.generation < 1 ||
+      typeof pet.bornDate !== "string" ||
+      !DATE_RE.test(pet.bornDate) ||
+      !isDateOrNull(pet.lastFedDate) ||
+      typeof pet.alive !== "boolean"
+    ) {
+      return null;
+    }
+    const converted: PetState = {
+      id: "pet-migrated-main",
+      name: pet.name.slice(0, 24),
+      speciesId: typeof pet.speciesId === "string" ? pet.speciesId : "",
+      stage: pet.stage,
+      meals: pet.meals,
+      xp:
+        typeof value.totalXp === "number" && Number.isFinite(value.totalXp) && value.totalXp >= 0
+          ? value.totalXp
+          : 0,
+      generation: pet.generation,
+      bornDate: pet.bornDate,
+      alive: pet.alive,
+      location: "party",
+    };
+    pets = [converted];
+    mainPetId = converted.id;
+    lastFedDate = pet.lastFedDate;
+  }
+
   if (
     typeof session.date !== "string" ||
     !DATE_RE.test(session.date) ||
@@ -181,17 +302,13 @@ function validateGameState(value: unknown): GameState | null {
     : [];
 
   return {
-    version: 1,
-    pet: {
-      name: pet.name.slice(0, 20),
-      speciesId: typeof pet.speciesId === "string" ? pet.speciesId : "",
-      stage: pet.stage,
-      meals: pet.meals,
-      generation: pet.generation,
-      bornDate: pet.bornDate,
-      lastFedDate: pet.lastFedDate,
-      alive: pet.alive,
-    },
+    version: 2,
+    pets,
+    mainPetId,
+    eggs,
+    incubatingEggId,
+    pityCounter,
+    lastFedDate,
     discoveredSpecies: discovered,
     nextDay: value.nextDay,
     lastSessionDay: value.lastSessionDay,
@@ -216,6 +333,9 @@ function validateGameState(value: unknown): GameState | null {
       attempt: session.attempt,
       relearnIndex: session.relearnIndex,
       relearnReturn: session.relearnReturn,
+      battleId: isNonNegInt(session.battleId) ? session.battleId : 0,
+      lastDropRollKey:
+        typeof session.lastDropRollKey === "string" ? session.lastDropRollKey : null,
     },
     settings: {
       voiceURI: typeof settings.voiceURI === "string" ? settings.voiceURI : null,
@@ -240,10 +360,10 @@ function parseStoredJson(raw: string): ParseResult {
     if (parsed.app !== undefined && parsed.app !== APP_ID) {
       return { kind: "invalid", message: "File này không phải bản sao lưu của game nuôi pet." };
     }
-    if (parsed.schemaVersion !== SCHEMA_VERSION) {
+    if (parsed.schemaVersion !== 1 && parsed.schemaVersion !== SCHEMA_VERSION) {
       return {
         kind: "mismatch",
-        message: `Bản sao lưu dùng phiên bản dữ liệu ${String(parsed.schemaVersion)}, game này chỉ đọc được phiên bản ${SCHEMA_VERSION}.`,
+        message: `Bản sao lưu dùng phiên bản dữ liệu ${String(parsed.schemaVersion)}, game này chỉ đọc được phiên bản 1–${SCHEMA_VERSION}.`,
       };
     }
     const state = validateGameState(parsed.state);

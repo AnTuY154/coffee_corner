@@ -1,7 +1,10 @@
 /* Pet Từ Vựng service worker: app-shell cache for offline play.
+   Vocabulary data chunks (hashed JS assets) are runtime-cached
+   stale-while-revalidate below after their first load, so the
+   3,600-word dataset works offline chunk by chunk.
    Game progress is stored in localStorage by the app itself and is
    never sent over the network. */
-const CACHE = "wordquest-pet-shell-v1";
+const CACHE = "wordquest-pet-shell-v2";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icons/icon.svg", "./icons/icon-maskable.svg"];
 
 self.addEventListener("install", (event) => {

@@ -1,4 +1,4 @@
-import { TOTAL_DAYS, WORDS, wordByName, wordsOfDay, type WordEntry } from "./words";
+import { TOTAL_DAYS, wordByName, wordsOfDayNames, type WordEntry } from "./words";
 import { SPECIES, rollSpecies } from "./species";
 
 export type Phase =
@@ -19,14 +19,37 @@ export interface WordStat {
 }
 
 export interface PetState {
+  id: string;
   name: string;
   speciesId: string; // one of 20 species, rolled when the egg is received
   stage: number; // 0 egg … 4 legend
   meals: number;
+  xp: number; // XP this individual has earned alongside the party
   generation: number;
   bornDate: string;
-  lastFedDate: string | null;
   alive: boolean;
+  location: "party" | "box"; // active party (max 3) or storage box
+}
+
+/** An egg dropped by a defeated monster, waiting in the nest. */
+export interface EggItem {
+  id: string;
+  speciesId: string; // rolled at drop time, hidden in UI until hatch if undiscovered
+  droppedDate: string;
+  source: "normal" | "boss" | "pity";
+}
+
+export const PARTY_MAX = 3;
+export const EGG_DROP_RATE_NORMAL = 0.08;
+export const EGG_DROP_RATE_BOSS = 0.25;
+export const EGG_PITY_LIMIT = 30; // guaranteed egg after this many defeats without a drop
+
+export function makeId(prefix: string): string {
+  const rand =
+    typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}-${rand}`;
 }
 
 export interface SessionState {
@@ -44,11 +67,18 @@ export interface SessionState {
   attempt: number;
   relearnIndex: number;
   relearnReturn: "review" | "new";
+  battleId: number; // changes each time a battle (re)starts
+  lastDropRollKey: string | null; // monster whose egg drop was already rolled (reload-safe)
 }
 
 export interface GameState {
-  version: 1;
-  pet: PetState;
+  version: 2;
+  pets: PetState[]; // party (max 3) + box, raised in parallel
+  mainPetId: string; // battle-front pet, always a party member
+  eggs: EggItem[]; // egg nest: dropped eggs not yet hatched
+  incubatingEggId: string | null; // egg being warmed; hatches at next daily feeding
+  pityCounter: number; // monsters defeated since the last egg drop (0..29)
+  lastFedDate: string | null; // party shares one daily meal / hunger clock
   discoveredSpecies: string[]; // species ids seen across all lives (album)
   nextDay: number;
   lastSessionDay: number | null;
@@ -129,7 +159,7 @@ function shuffle<T>(items: T[]): T[] {
 export function buildSession(state: Omit<GameState, "session">, today: string): SessionState {
   let reviewWords: string[] = [];
   if (state.lastSessionDay !== null) {
-    const previous = wordsOfDay(state.lastSessionDay).map((w) => w.word);
+    const previous = wordsOfDayNames(state.lastSessionDay);
     const olderPool = state.learned.filter((w) => !previous.includes(w));
     const randomOlder = weightedSample(olderPool, 10, state.stats, today);
     reviewWords = shuffle([...previous, ...randomOlder]);
@@ -150,24 +180,52 @@ export function buildSession(state: Omit<GameState, "session">, today: string): 
     attempt: 0,
     relearnIndex: 0,
     relearnReturn: "review",
+    battleId: 0,
+    lastDropRollKey: null,
   };
+}
+
+export function partyPets(state: GameState): PetState[] {
+  return state.pets.filter((p) => p.location === "party");
+}
+export function boxPets(state: GameState): PetState[] {
+  return state.pets.filter((p) => p.location === "box");
+}
+export function mainPet(state: GameState): PetState {
+  return (
+    state.pets.find((p) => p.id === state.mainPetId) ??
+    partyPets(state)[0] ??
+    state.pets[0]!
+  );
+}
+export function companionPets(state: GameState): PetState[] {
+  const main = mainPet(state);
+  return partyPets(state).filter((p) => p.id !== main.id && p.alive);
 }
 
 export function initialState(today: string): GameState {
   const species = rollSpecies();
+  const starter: PetState = {
+    id: makeId("pet"),
+    name: "Mochi",
+    speciesId: species.id,
+    stage: 0,
+    meals: 0,
+    xp: 0,
+    generation: 1,
+    bornDate: today,
+    alive: true,
+    location: "party",
+  };
   const base: Omit<GameState, "session"> = {
-    version: 1,
+    version: 2,
+    pets: [starter],
+    mainPetId: starter.id,
+    eggs: [],
+    incubatingEggId: null,
+    pityCounter: 0,
+    lastFedDate: null,
     discoveredSpecies: [species.id],
-    pet: {
-      name: "Mochi",
-      speciesId: species.id,
-      stage: 0,
-      meals: 0,
-      generation: 1,
-      bornDate: today,
-      lastFedDate: null,
-      alive: true,
-    },
     nextDay: 1,
     lastSessionDay: null,
     learned: [],
@@ -182,57 +240,170 @@ export function initialState(today: string): GameState {
 }
 
 /**
- * Migrate a saved state from before species existed: assign one random
- * species once (persisted from then on, never rerolled on reload) and seed
- * the album, without touching vocabulary progress or pet stage.
+ * Normalize a v2 state: every pet/egg gets a valid species, the album covers
+ * owned species, main pet is a living party member when one exists, party
+ * size is capped (overflow goes to the box), and the incubating egg exists.
+ * (v1 single-pet saves are converted in storage.ts before this runs.)
  */
 export function migrateState(state: GameState): GameState {
   const validIds = new Set(SPECIES.map((s) => s.id));
-  let next = state;
-  if (!next.pet.speciesId || !validIds.has(next.pet.speciesId)) {
-    next = { ...next, pet: { ...next.pet, speciesId: rollSpecies().id } };
+  let pets = state.pets.map((pet) =>
+    pet.speciesId && validIds.has(pet.speciesId)
+      ? pet
+      : { ...pet, speciesId: rollSpecies().id },
+  );
+  if (pets.length === 0) return state;
+  // Cap the party at PARTY_MAX; extra party pets move to the box.
+  let partyCount = 0;
+  pets = pets.map((pet) => {
+    if (pet.location !== "party") return pet;
+    partyCount++;
+    return partyCount > PARTY_MAX ? { ...pet, location: "box" as const } : pet;
+  });
+  if (!pets.some((pet) => pet.location === "party")) {
+    pets = pets.map((pet, i) => (i === 0 ? { ...pet, location: "party" as const } : pet));
   }
-  const discovered = Array.isArray(next.discoveredSpecies)
-    ? next.discoveredSpecies.filter((id) => validIds.has(id))
-    : [];
-  if (!discovered.includes(next.pet.speciesId)) discovered.push(next.pet.speciesId);
-  if (discovered !== next.discoveredSpecies) next = { ...next, discoveredSpecies: discovered };
-  return next;
+  let mainPetId = state.mainPetId;
+  const main = pets.find((pet) => pet.id === mainPetId);
+  if (!main || main.location !== "party") {
+    mainPetId = (pets.find((pet) => pet.location === "party") ?? pets[0]!).id;
+  }
+  const eggs = state.eggs.filter((egg) => validIds.has(egg.speciesId));
+  const incubatingEggId =
+    state.incubatingEggId && eggs.some((egg) => egg.id === state.incubatingEggId)
+      ? state.incubatingEggId
+      : null;
+  const discovered = new Set(
+    (Array.isArray(state.discoveredSpecies) ? state.discoveredSpecies : []).filter((id) =>
+      validIds.has(id),
+    ),
+  );
+  // Owned pets are discovered; unhatched dropped eggs stay secret until hatch.
+  for (const pet of pets) discovered.add(pet.speciesId);
+  return {
+    ...state,
+    pets,
+    mainPetId,
+    eggs,
+    incubatingEggId,
+    pityCounter: Math.min(Math.max(state.pityCounter || 0, 0), EGG_PITY_LIMIT - 1),
+    discoveredSpecies: Array.from(discovered),
+  };
 }
 
-/** New egg after death: roll a fresh species (avoiding an immediate repeat)
- *  and record it in the album. Vocabulary progress is untouched. */
+/**
+ * Roll the egg drop for one defeated monster. 8% normal / 25% boss, with a
+ * pity guarantee on the 30th defeat without a drop. Species is rolled now
+ * (existing rarity weights) so the persisted egg can never reroll on reload.
+ */
+export function rollEggDrop(
+  state: GameState,
+  isBoss: boolean,
+  today: string,
+  force?: "normal" | "boss" | "pity",
+): { egg: EggItem | null; pityCounter: number } {
+  const defeatsSinceDrop = state.pityCounter + 1;
+  const guaranteed = force === "pity" || defeatsSinceDrop >= EGG_PITY_LIMIT;
+  const rate = isBoss || force === "boss" ? EGG_DROP_RATE_BOSS : EGG_DROP_RATE_NORMAL;
+  const dropped = force !== undefined || guaranteed || Math.random() < rate;
+  if (!dropped) return { egg: null, pityCounter: defeatsSinceDrop };
+  return {
+    egg: {
+      id: makeId("egg"),
+      speciesId: rollSpecies().id,
+      droppedDate: today,
+      source: guaranteed && force !== "boss" && force !== "normal" ? "pity" : isBoss || force === "boss" ? "boss" : "normal",
+    },
+    pityCounter: 0,
+  };
+}
+
+/**
+ * Hatch the incubating egg (called when the party is fed). The new pet joins
+ * the party if there is room, otherwise the box. Its species joins the album.
+ */
+export function hatchIncubatingEgg(
+  state: GameState,
+  today: string,
+): { state: GameState; hatched: PetState | null } {
+  const egg = state.eggs.find((e) => e.id === state.incubatingEggId);
+  if (!egg) return { state, hatched: null };
+  const species = SPECIES.find((s) => s.id === egg.speciesId) ?? SPECIES[0]!;
+  const sameSpecies = state.pets.filter((p) => p.speciesId === species.id).length;
+  const inParty = partyPets(state).length < PARTY_MAX;
+  const hatched: PetState = {
+    id: makeId("pet"),
+    name: sameSpecies > 0 ? `${species.name} ${sameSpecies + 1}` : species.name,
+    speciesId: species.id,
+    stage: 1,
+    meals: 1,
+    xp: 0,
+    generation: mainPet(state).generation,
+    bornDate: today,
+    alive: true,
+    location: inParty ? "party" : "box",
+  };
+  return {
+    hatched,
+    state: {
+      ...state,
+      pets: [...state.pets, hatched],
+      eggs: state.eggs.filter((e) => e.id !== egg.id),
+      incubatingEggId: null,
+      discoveredSpecies: state.discoveredSpecies.includes(species.id)
+        ? state.discoveredSpecies
+        : [...state.discoveredSpecies, species.id],
+    },
+  };
+}
+
+/** New starter egg after the party dies: fresh species (avoiding an immediate
+ *  repeat of the old main). Box pets, nest eggs, album and vocabulary stay. */
 export function newEggState(state: GameState, today: string): GameState {
-  const species = rollSpecies(state.pet.speciesId);
+  const oldMain = mainPet(state);
+  const species = rollSpecies(oldMain.speciesId);
   const discovered = state.discoveredSpecies.includes(species.id)
     ? state.discoveredSpecies
     : [...state.discoveredSpecies, species.id];
+  const starter: PetState = {
+    id: makeId("pet"),
+    name: oldMain.name,
+    speciesId: species.id,
+    stage: 0,
+    meals: 0,
+    xp: 0,
+    generation: oldMain.generation + 1,
+    bornDate: today,
+    alive: true,
+    location: "party",
+  };
   return {
     ...state,
     discoveredSpecies: discovered,
-    pet: {
-      name: state.pet.name,
-      speciesId: species.id,
-      stage: 0,
-      meals: 0,
-      generation: state.pet.generation + 1,
-      bornDate: today,
-      lastFedDate: null,
-      alive: true,
-    },
+    // Dead party members are gone; box pets rest safely and stay.
+    pets: [...state.pets.filter((p) => p.location === "box"), starter],
+    mainPetId: starter.id,
+    lastFedDate: null,
     session: { ...state.session, phase: "home" },
   };
 }
 
-/** Roll the session over to today and apply the hunger/death rule. */
+/** Roll the session over to today and apply the shared hunger/death rule:
+ *  if the party goes >4 days without the daily meal, party pets die.
+ *  Nest eggs, box pets, album and vocabulary progress are kept. */
 export function ensureToday(state: GameState, today: string): GameState {
   let next = state;
   if (next.session.date !== today) {
     next = { ...next, session: buildSession(next, today) };
   }
-  const lastFed = next.pet.lastFedDate ?? next.pet.bornDate;
-  if (next.pet.alive && daysBetween(lastFed, today) > 4) {
-    next = { ...next, pet: { ...next.pet, alive: false }, pendingMeal: false };
+  const main = mainPet(next);
+  const lastFed = next.lastFedDate ?? main.bornDate;
+  if (main.alive && daysBetween(lastFed, today) > 4) {
+    next = {
+      ...next,
+      pets: next.pets.map((p) => (p.location === "party" ? { ...p, alive: false } : p)),
+      pendingMeal: false,
+    };
   }
   return next;
 }
@@ -245,17 +416,18 @@ export interface HungerInfo {
 }
 
 export function hungerInfo(state: GameState, today: string): HungerInfo {
-  if (!state.pet.alive) {
-    return { daysSinceFed: 99, daysLeft: 0, label: "Pet đã chết vì đói", mood: "dead" };
+  const main = mainPet(state);
+  if (!main.alive) {
+    return { daysSinceFed: 99, daysLeft: 0, label: "Đội pet đã chết vì đói", mood: "dead" };
   }
-  const lastFed = state.pet.lastFedDate ?? state.pet.bornDate;
+  const lastFed = state.lastFedDate ?? main.bornDate;
   const days = Math.max(daysBetween(lastFed, today), 0);
   const labels = [
-    "No bụng, vui vẻ",
-    "Hơi đói rồi",
-    "Đói — học xong cho ăn nhé",
+    "Cả đội no bụng, vui vẻ",
+    "Cả đội hơi đói rồi",
+    "Đói — học xong cho cả đội ăn nhé",
     "Rất đói!",
-    "Nguy hiểm: hôm nay không ăn sẽ chết",
+    "Nguy hiểm: hôm nay không ăn cả đội sẽ chết (trứng trong tổ và pet trong hộp vẫn an toàn)",
   ];
   return {
     daysSinceFed: days,
@@ -299,7 +471,7 @@ export function blankOut(sentence: string, word: string): string {
 }
 
 export function makeQuestion(entry: WordEntry, type: QuestionType, pool: WordEntry[]): Question {
-  const fullPool = pool.length >= 8 ? pool : WORDS;
+  const fullPool = pool;
   if (type === "listen") {
     return { type, entry, options: [], answer: entry.word };
   }
