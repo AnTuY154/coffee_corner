@@ -93,7 +93,7 @@ function RarityBadge({ speciesId }: { speciesId: string }) {
 }
 
 export function App() {
-  const today = todayBangkok();
+  const [today, setToday] = useState(todayBangkok);
   // Local-only storage: load synchronously from this browser's
   // localStorage on startup. No server action, no database, no network
   // call is involved in loading or saving progress.
@@ -143,6 +143,37 @@ export function App() {
 
   const update = useCallback((fn: (g: GameState) => GameState) => {
     setGame((g) => fn(g));
+  }, []);
+
+  // Day rollover while the PWA stays alive: on phones the app is usually
+  // resumed, not reloaded, so loadGameState's ensureToday never reruns.
+  // Check the Bangkok date whenever the app comes back to the foreground
+  // (and once a minute while open, for crossing midnight) and roll the
+  // session, hunger and >4-day rule over to the new day in place.
+  const todayRef = useRef(today);
+  useEffect(() => {
+    const checkDay = () => {
+      const now = todayBangkok();
+      if (todayRef.current === now) return;
+      todayRef.current = now;
+      setToday(now);
+      setGame((g) => ensureToday(g, now));
+      setView("home");
+      setToast("Ngày mới rồi — nhiệm vụ hôm nay đã sẵn sàng 🐾");
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") checkDay();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", checkDay);
+    window.addEventListener("pageshow", checkDay);
+    const timer = window.setInterval(checkDay, 60_000);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", checkDay);
+      window.removeEventListener("pageshow", checkDay);
+      window.clearInterval(timer);
+    };
   }, []);
 
   // Import a backup: replace progress and persist it locally right away.
