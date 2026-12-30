@@ -1,12 +1,16 @@
 import { TOTAL_DAYS, wordByName, wordsOfDayNames, type WordEntry } from "./words";
 import { SPECIES, rollSpecies } from "./species";
+import type { GrammarLesson } from "./grammar";
 
 export type Phase =
   | "home"
   | "review"
   | "reviewDefeat"
   | "relearn"
-  | "newIntro"
+  // New-word flow: learn pass (10 cards) → grammar lesson → battle.
+  // ("newIntro" from older saves is mapped to "newLearn" in storage.ts.)
+  | "newLearn"
+  | "grammar"
   | "newBattle"
   | "newDefeat"
   | "complete";
@@ -90,6 +94,26 @@ export interface SessionState {
   formatStats: SessionFormatStats; // trắc nghiệm / tự luận counts this session
   requeued: string[]; // review words already sent to the back of the queue once
   bossIndex: number; // queue index of the Boss (fixed even if queue grows)
+  // Learn-first flow (new words): card position + words marked seen, so a
+  // reload mid-learn resumes exactly where Anh left off.
+  learnIndex: number;
+  learnSeen: string[];
+  grammarDone: boolean; // today's grammar card completed (unlocks battle)
+  grammarCorrect: boolean | null; // mini-check first-attempt result today
+  learnReturn: "battle" | null; // re-opened learn pass from battle
+  // New-word monsters have 2 HP: stage 0 = trắc nghiệm, stage 1 = tự luận
+  // điền chỗ trống. Persisted so reload keeps the HP segment.
+  hpStage: number;
+}
+
+/** Long-term grammar progress across the 90-lesson curriculum. */
+export interface GrammarProgress {
+  doneLessons: number[]; // lesson indices (0..89) completed at least once
+  seen: number; // mini-checks attempted (first attempts)
+  correct: number; // mini-checks correct on first attempt
+}
+export function emptyGrammarProgress(): GrammarProgress {
+  return { doneLessons: [], seen: 0, correct: 0 };
 }
 
 export interface GameState {
@@ -109,6 +133,7 @@ export interface GameState {
   streak: number;
   lastCompletedDate: string | null;
   pendingMeal: boolean;
+  grammar: GrammarProgress;
   session: SessionState;
   settings: { voiceURI: string | null; rate: number };
 }
@@ -206,6 +231,12 @@ export function buildSession(state: Omit<GameState, "session">, today: string): 
     formatStats: emptyFormatStats(),
     requeued: [],
     bossIndex: -1,
+    learnIndex: 0,
+    learnSeen: [],
+    grammarDone: false,
+    grammarCorrect: null,
+    learnReturn: null,
+    hpStage: 0,
   };
 }
 
@@ -258,6 +289,7 @@ export function initialState(today: string): GameState {
     streak: 0,
     lastCompletedDate: null,
     pendingMeal: false,
+    grammar: emptyGrammarProgress(),
     settings: { voiceURI: null, rate: 0.92 },
   };
   return { ...base, session: buildSession(base, today) };
@@ -470,10 +502,12 @@ export type QuestionType =
   | "fill" // blank in example -> choose word
   | "collocation" // complete the collocation -> choose word
   | "listenChoose" // hear word -> choose word
+  | "grammarMc" // today's grammar lesson -> choose the correct form (Boss HP1)
   // Tự luận
   | "translate" // Vietnamese meaning -> type English word
   | "listenWrite" // hear word -> type it
   | "fillWrite" // blank in example -> type missing word
+  | "collocationWrite" // blank in collocation -> type missing word
   | "sentence"; // write your own sentence using the word
 
 export interface Question {
@@ -487,7 +521,7 @@ export interface Question {
 }
 
 export const MC_TYPES: QuestionType[] = ["meaning", "reverse", "fill", "collocation", "listenChoose"];
-export const FREE_TYPES: QuestionType[] = ["translate", "listenWrite", "fillWrite", "sentence"];
+export const FREE_TYPES: QuestionType[] = ["translate", "listenWrite", "fillWrite", "collocationWrite", "sentence"];
 
 export function formatOfType(type: QuestionType): QuestionFormat {
   return FREE_TYPES.includes(type) ? "free" : "mc";
@@ -523,6 +557,33 @@ export function questionTypeFor(
   return types[(ordinal + attempt) % types.length] ?? types[0]!;
 }
 
+/**
+ * New-word battle: every monster has 2 HP.
+ * HP1 (hpStage 0) = trắc nghiệm; HP2 (hpStage 1) = tự luận điền vào chỗ
+ * trống trong một câu. The Boss differs: HP1 is a trắc nghiệm on today's
+ * grammar lesson, HP2 is đặt câu tự luận. A wrong answer keeps the HP
+ * segment and retries with a different variant (attempt rotates the type).
+ */
+export function newBattleQuestionType(
+  isBoss: boolean,
+  hpStage: number,
+  index: number,
+  attempt: number,
+): QuestionType {
+  if (hpStage === 0) {
+    if (isBoss) return "grammarMc";
+    return MC_TYPES[(index + attempt) % MC_TYPES.length] ?? "meaning";
+  }
+  if (isBoss) {
+    const bossTypes: QuestionType[] = ["sentence", "fillWrite", "translate", "listenWrite"];
+    return bossTypes[attempt % bossTypes.length] ?? "sentence";
+  }
+  // Fill-blank typed: example sentence first, collocation blank on retry,
+  // then translate as a last variant so the answer is never just copied.
+  const fillTypes: QuestionType[] = ["fillWrite", "collocationWrite", "fillWrite", "translate"];
+  return fillTypes[attempt % fillTypes.length] ?? "fillWrite";
+}
+
 function distractors(entry: WordEntry, pool: WordEntry[], count: number): WordEntry[] {
   const sameCategory = pool.filter((w) => w.word !== entry.word && w.category === entry.category);
   const others = pool.filter((w) => w.word !== entry.word && w.category !== entry.category);
@@ -543,9 +604,33 @@ export function makeQuestion(
   type: QuestionType,
   pool: WordEntry[],
   isBoss = false,
+  grammarLesson?: GrammarLesson | null,
+  attempt = 0,
 ): Question {
   const format = formatOfType(type);
-  const xp = (type === "sentence" ? 16 : format === "free" ? 12 : 10) + (isBoss ? 6 : 0);
+  const xp =
+    type === "grammarMc"
+      ? 8
+      : (type === "sentence" ? 16 : format === "free" ? 12 : 10) + (isBoss ? 6 : 0);
+  if (type === "grammarMc" && grammarLesson) {
+    // Retry variant: the lesson's fill-blank exercise as a choice question,
+    // so a wrong first try never just repeats the revealed answer.
+    if (attempt > 0) {
+      const wrongOptions = grammarLesson.mc.options
+        .filter((o) => o !== grammarLesson.mc.answer && o !== grammarLesson.fill.answer)
+        .slice(0, 3);
+      return {
+        type, format, entry,
+        options: shuffle([grammarLesson.fill.answer, ...wrongOptions]),
+        answer: grammarLesson.fill.answer, xp, isBoss,
+      };
+    }
+    return {
+      type, format, entry,
+      options: shuffle(grammarLesson.mc.options),
+      answer: grammarLesson.mc.answer, xp, isBoss,
+    };
+  }
   if (format === "free") {
     return { type, format, entry, options: [], answer: entry.word, xp, isBoss };
   }
@@ -625,6 +710,17 @@ export function gradeWordAnswer(input: string, entry: WordEntry): WordGrade {
     (v) => typed.length >= 3 && typed[0] === v[0] && editDistance(typed, v) === 1,
   );
   return near ? "near" : "wrong";
+}
+
+/** The exact accepted form the player typed (e.g. "supports" for support),
+ *  so fill-blank feedback can explain the inflection grammar required. */
+export function matchedVariant(input: string, entry: WordEntry): string | null {
+  const typed = normalizeAnswer(input).replace(/[\s-]/g, "");
+  if (!typed) return null;
+  for (const variant of wordVariants(entry.word)) {
+    if (variant.replace(/[\s-]/g, "") === typed) return variant;
+  }
+  return null;
 }
 
 export interface SentenceGrade {

@@ -8,6 +8,7 @@
 import { WORD_NAMES } from "./words";
 import {
   emptyFormatStats,
+  emptyGrammarProgress,
   ensureToday,
   initialState,
   migrateState,
@@ -65,11 +66,15 @@ const PHASES: Phase[] = [
   "review",
   "reviewDefeat",
   "relearn",
-  "newIntro",
+  "newLearn",
+  "grammar",
   "newBattle",
   "newDefeat",
   "complete",
 ];
+// Older saves used "newIntro" (one monster intro at a time); it maps onto
+// the learn pass so a mid-session save resumes learning, not battling.
+const LEGACY_PHASES: Record<string, Phase> = { newIntro: "newLearn" };
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -144,6 +149,25 @@ function validateEgg(value: unknown): EggItem | null {
     speciesId: value.speciesId,
     droppedDate: value.droppedDate,
     source: value.source,
+  };
+}
+
+function parseGrammarProgress(value: unknown): GameState["grammar"] {
+  const empty = emptyGrammarProgress();
+  if (!isRecord(value)) return empty;
+  const doneLessons = Array.isArray(value.doneLessons)
+    ? Array.from(
+        new Set(
+          value.doneLessons.filter(
+            (n): n is number => isNonNegInt(n) && n < 90,
+          ),
+        ),
+      )
+    : [];
+  return {
+    doneLessons,
+    seen: isNonNegInt(value.seen) ? value.seen : 0,
+    correct: isNonNegInt(value.correct) ? value.correct : 0,
   };
 }
 
@@ -255,7 +279,7 @@ function validateGameState(value: unknown): GameState | null {
     typeof session.reviewDone !== "boolean" ||
     typeof session.newDone !== "boolean" ||
     typeof session.phase !== "string" ||
-    !PHASES.includes(session.phase as Phase) ||
+    (!PHASES.includes(session.phase as Phase) && !(session.phase in LEGACY_PHASES)) ||
     !isWordList(session.queue) ||
     !isNonNegInt(session.index) ||
     !isNonNegInt(session.hearts) ||
@@ -343,13 +367,14 @@ function validateGameState(value: unknown): GameState | null {
     streak: value.streak,
     lastCompletedDate: value.lastCompletedDate,
     pendingMeal: value.pendingMeal,
+    grammar: parseGrammarProgress(value.grammar),
     session: {
       date: session.date,
       reviewWords: session.reviewWords,
       newDay: session.newDay,
       reviewDone: session.reviewDone,
       newDone: session.newDone,
-      phase: session.phase as Phase,
+      phase: LEGACY_PHASES[session.phase as string] ?? (session.phase as Phase),
       queue: session.queue,
       index: session.index,
       hearts: session.hearts,
@@ -364,6 +389,21 @@ function validateGameState(value: unknown): GameState | null {
       formatStats: parseFormatStats(session.formatStats),
       requeued: isWordList(session.requeued) ? session.requeued : [],
       bossIndex: isNonNegInt(session.bossIndex) ? session.bossIndex : -1,
+      // Learn-first flow fields; older saves default to a fresh learn pass.
+      // A legacy "newIntro" save resumes the learn pass at its old index.
+      learnIndex: isNonNegInt(session.learnIndex)
+        ? Math.min(session.learnIndex, 9)
+        : session.phase === "newIntro" && isNonNegInt(session.index)
+          ? Math.min(session.index, 9)
+          : 0,
+      learnSeen: isWordList(session.learnSeen) ? session.learnSeen : [],
+      grammarDone: session.grammarDone === true,
+      grammarCorrect:
+        session.grammarCorrect === true || session.grammarCorrect === false
+          ? session.grammarCorrect
+          : null,
+      learnReturn: session.learnReturn === "battle" ? "battle" : null,
+      hpStage: session.hpStage === 1 ? 1 : 0,
     },
     settings: {
       voiceURI: typeof settings.voiceURI === "string" ? settings.voiceURI : null,

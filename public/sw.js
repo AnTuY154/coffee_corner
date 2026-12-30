@@ -4,7 +4,7 @@
    3,600-word dataset works offline chunk by chunk.
    Game progress is stored in localStorage by the app itself and is
    never sent over the network. */
-const CACHE = "wordquest-pet-shell-v3";
+const CACHE = "wordquest-pet-shell-v4";
 const AUDIO_CACHE = "wordquest-pet-audio-v1";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icons/icon.svg", "./icons/icon-maskable.svg"];
 
