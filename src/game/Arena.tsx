@@ -19,6 +19,9 @@ export type ArenaEffect =
   | "petAttack"
   | "petHit"
   | "monsterDie"
+  | "monsterWeaken"
+  | "phaseShift"
+  | "bossRoar"
   | "feed"
   | "evolve"
   | "eggWobble"
@@ -33,6 +36,9 @@ export interface ArenaProps {
   companions?: Array<{ speciesId: string; stage: number }>; // up to 2 party companions
   monsterSeed: string | null; // word the monster embodies
   monsterBoss?: boolean; // larger crowned variant (final monster of a part)
+  monsterDamaged?: boolean; // tự luận block: bandaged, cracked, sweating
+  monsterKind?: "normal" | "boss" | "grammarBoss";
+  combo?: number; // consecutive correct answers (escalating FX)
   effect: { type: ArenaEffect; nonce: number };
 }
 
@@ -1880,6 +1886,105 @@ function monsterBodyPath(ctx: Ctx, shape: MonsterShape, rx: number, ry: number, 
   }
 }
 
+function drawGrammarBoss(ctx: Ctx, x: number, groundY: number, scale: number, blink: boolean) {
+  // Trùm cuối ngữ pháp: a living grimoire — book body, crown, glasses,
+  // orbiting rune letters, bookmark tongue. Distinct from every word monster.
+  ctx.save();
+  ctx.translate(x, groundY);
+  ctx.scale(scale, scale);
+  rarityAura(ctx, -52, 52, "#8b6cf0", 1.35);
+  rarityAura(ctx, -52, 52, "#ffd23f", 0.6);
+  // orbiting runes
+  ctx.font = "800 17px 'Baloo 2', sans-serif";
+  ctx.textAlign = "center";
+  const runes = ["A", "?", "S", "!", "V", "ED", "ING", "THE"];
+  runes.forEach((r, i) => {
+    const a = (i / runes.length) * Math.PI * 2 + 0.4;
+    ctx.fillStyle = i % 2 ? "#ffd23f" : "#b8f3ff";
+    ctx.fillText(r, Math.cos(a) * 74, -56 + Math.sin(a) * 58);
+  });
+  // book cover
+  const cover = ctx.createLinearGradient(0, -118, 0, -4);
+  cover.addColorStop(0, "#5b3df0");
+  cover.addColorStop(1, "#341b8f");
+  ctx.beginPath();
+  ctx.roundRect(-56, -118, 112, 112, 14);
+  fillStroke(ctx, cover, 5);
+  // pages
+  const page = ctx.createLinearGradient(0, -108, 0, -14);
+  page.addColorStop(0, "#fff8e6");
+  page.addColorStop(1, "#f3e3bd");
+  ctx.beginPath();
+  ctx.roundRect(-46, -108, 92, 94, 9);
+  fillStroke(ctx, page, 3.5);
+  ctx.strokeStyle = "rgba(120,90,40,0.55)";
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(0, -106);
+  ctx.lineTo(0, -16);
+  ctx.stroke();
+  // text lines
+  ctx.strokeStyle = "rgba(90,70,140,0.5)";
+  ctx.lineWidth = 3;
+  ctx.lineCap = "round";
+  for (const [lx, ly, lw] of [[-38, -92, 30], [-38, -80, 24], [8, -92, 30], [8, -80, 22]] as const) {
+    ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx + lw, ly); ctx.stroke();
+  }
+  // eyes behind glasses
+  for (const dir of [-1, 1]) {
+    circle(ctx, dir * 21, -58, 13);
+    fillStroke(ctx, "rgba(255,255,255,0.25)", 3.5);
+    if (blink) {
+      ctx.strokeStyle = INK; ctx.lineWidth = 3.4;
+      ctx.beginPath(); ctx.moveTo(dir * 21 - 6, -58); ctx.lineTo(dir * 21 + 6, -58); ctx.stroke();
+    } else {
+      circle(ctx, dir * 21, -58, 5.5);
+      ctx.fillStyle = INK; ctx.fill();
+      circle(ctx, dir * 21 - 2, -61, 1.9);
+      ctx.fillStyle = "#ffffff"; ctx.fill();
+    }
+    // angry brow
+    ctx.strokeStyle = INK; ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(dir * 32, -76);
+    ctx.lineTo(dir * 11, -69);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = INK; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(-8, -58); ctx.lineTo(8, -58); ctx.stroke();
+  // toothy grin + bookmark tongue
+  ctx.beginPath();
+  ctx.ellipse(0, -32, 22, 11, 0, 0, Math.PI);
+  fillStroke(ctx, "#3d1030", 3.5);
+  ctx.fillStyle = "#ffffff";
+  for (let i = 0; i < 5; i++) {
+    const tx = -16 + i * 8;
+    ctx.beginPath();
+    ctx.moveTo(tx - 3.4, -32); ctx.lineTo(tx, -23); ctx.lineTo(tx + 3.4, -32);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.fillStyle = "#ff5d73";
+  ctx.beginPath();
+  ctx.moveTo(26, -14); ctx.lineTo(40, -14); ctx.lineTo(40, 8); ctx.lineTo(33, 1); ctx.lineTo(26, 8);
+  ctx.closePath(); ctx.fill();
+  // arms: quill sword + shield of letters
+  ctx.strokeStyle = "#341b8f"; ctx.lineWidth = 9; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(-54, -52); ctx.quadraticCurveTo(-78, -44, -84, -66); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(54, -52); ctx.quadraticCurveTo(78, -44, 84, -66); ctx.stroke();
+  ctx.save();
+  ctx.translate(-88, -84); ctx.rotate(-0.5);
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.moveTo(0, -34); ctx.quadraticCurveTo(20, -8, 4, 22); ctx.quadraticCurveTo(-8, -4, 0, -34);
+  ctx.fill();
+  ctx.strokeStyle = "#8b6cf0"; ctx.lineWidth = 2.6;
+  ctx.beginPath(); ctx.moveTo(0, -30); ctx.lineTo(1, 24); ctx.stroke();
+  ctx.restore();
+  crown(ctx, 0, -128, 30);
+  gloss(ctx, -30, -100, 16, 9);
+  ctx.restore();
+}
+
 function drawMonster(
   ctx: Ctx,
   x: number,
@@ -1888,7 +1993,12 @@ function drawMonster(
   boss: boolean,
   scale: number,
   blink: boolean,
+  damaged = false,
 ) {
+  if (seed.startsWith("__grammar")) {
+    drawGrammarBoss(ctx, x, groundY, scale, blink);
+    return;
+  }
   const category = categoryOf(seed);
   const arch = monsterArchetypeFor(seed, category);
   const hash = hashCode(seed);
@@ -2807,6 +2917,58 @@ function drawMonster(
     crown(ctx, 0, crownY, size * 0.46);
   }
 
+  if (damaged) {
+    // Tự luận block: the monster returns bandaged, cracked and sweating.
+    ctx.save();
+    ctx.translate(rx * 0.34, cy - ry * 0.62);
+    ctx.rotate(0.5);
+    ctx.beginPath();
+    ctx.roundRect(-26, -8, 52, 16, 8);
+    fillStroke(ctx, "#fff3d6", 3);
+    ctx.fillStyle = "#e8d5ae";
+    ctx.beginPath();
+    ctx.roundRect(-9, -8, 18, 16, 5);
+    ctx.fill();
+    ctx.fillStyle = "#c9a86a";
+    for (const [dx, dy] of [[-4, -3], [4, -3], [-4, 3], [4, 3]] as const) {
+      circle(ctx, dx, dy, 1.7);
+      ctx.fill();
+    }
+    ctx.restore();
+    // cracks
+    ctx.strokeStyle = "rgba(38,20,66,0.65)";
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = "round";
+    for (const [sx, sy, pts] of [
+      [-rx * 0.55, cy - ry * 0.3, [[10, 8], [4, 18], [13, 27]]],
+      [rx * 0.5, cy + ry * 0.42, [[-9, 7], [-3, 16], [-12, 24]]],
+    ] as const) {
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      for (const [dx, dy] of pts) ctx.lineTo(sx + dx, sy + dy);
+      ctx.stroke();
+    }
+    // sweat drops + anger vein
+    ctx.fillStyle = "#7dd8f0";
+    for (const [dx, dy, r] of [[-rx * 1.02, cy - ry * 0.55, 6], [rx * 1.05, cy - ry * 0.2, 5], [-rx * 0.92, cy - ry * 0.05, 4.4]] as const) {
+      ctx.beginPath();
+      ctx.moveTo(dx, dy - r * 1.7);
+      ctx.quadraticCurveTo(dx + r, dy, dx, dy + r * 0.8);
+      ctx.quadraticCurveTo(dx - r, dy, dx, dy - r * 1.7);
+      ctx.fill();
+    }
+    ctx.strokeStyle = "#ff5d73";
+    ctx.lineWidth = 3.6;
+    const vx = -rx * 0.62;
+    const vy = cy - ry * 0.88;
+    ctx.beginPath();
+    ctx.moveTo(vx - 8, vy); ctx.lineTo(vx + 8, vy);
+    ctx.moveTo(vx, vy - 8); ctx.lineTo(vx, vy + 8);
+    ctx.moveTo(vx - 6, vy - 6); ctx.lineTo(vx + 6, vy + 6);
+    ctx.moveTo(vx + 6, vy - 6); ctx.lineTo(vx - 6, vy + 6);
+    ctx.stroke();
+  }
+
   ctx.restore();
 }
 
@@ -2818,7 +2980,7 @@ const TEX = 768; // supersampled character textures (displayed at ~200px)
 const DRAW_SCALE = 3.6;
 const PORTRAIT_TEX = 320;
 
-type ArenaTheme = "night" | "forest" | "ocean" | "ice" | "volcano" | "cyber";
+type ArenaTheme = "night" | "forest" | "ocean" | "ice" | "volcano" | "cyber" | "library";
 
 interface ThemePalette {
   sky: [string, string, string];
@@ -2873,6 +3035,14 @@ const THEMES: Record<ArenaTheme, ThemePalette> = {
     floor: ["#7c2d3e", "#471623"], ring: "rgba(255,150,60,0.7)",
     accent: 0xffb340, celestial: "#ffd9a3",
   },
+  library: {
+    sky: ["#1a0f33", "#33205e", "#4a2f7d"],
+    ribbons: ["rgba(255,210,63,0.14)", "rgba(139,108,240,0.2)", "rgba(255,93,115,0.08)"],
+    far: "#241445", farAccent: "#3a2266",
+    crystals: ["#ffd23f", "#b388ff", "#ff8fab", "#8affd1"],
+    floor: ["#4a2f7d", "#241445"], ring: "rgba(255,210,63,0.7)",
+    accent: 0xffd23f, celestial: "#ffe9a8",
+  },
   cyber: {
     sky: ["#050d24", "#0b1e42", "#12305e"],
     ribbons: ["rgba(53,224,200,0.16)", "rgba(76,201,240,0.16)", "rgba(255,93,115,0.1)"],
@@ -2911,7 +3081,12 @@ class ArenaScene extends Phaser.Scene {
   private fireflies: Phaser.GameObjects.Image[] = [];
   private ready = false;
   private petParams = { species: "cat", stage: 0, mood: "idle" as PetMood };
-  private monParams: { seed: string; boss: boolean } | null = null;
+  private monParams: { seed: string; boss: boolean; damaged: boolean; kind: "normal" | "boss" | "grammarBoss" } | null = null;
+  private comboCount = 0;
+  private entranceAt = 0;
+  private lastEffectAt = 0;
+  private darkOverlay!: Phaser.GameObjects.Rectangle;
+  private portalRing!: Phaser.GameObjects.Graphics;
   private petBlink = false;
   private monBlink = false;
   private theme: ArenaTheme = "night";
@@ -2968,6 +3143,8 @@ class ArenaScene extends Phaser.Scene {
     this.rays = this.add.graphics().setDepth(7).setVisible(false);
     this.rings = this.add.graphics().setDepth(7).setVisible(false);
     this.slash = this.add.graphics().setDepth(8).setVisible(false);
+    this.darkOverlay = this.add.rectangle(0, 0, 4000, 4000, 0x0a0618, 0).setOrigin(0, 0).setDepth(2.5);
+    this.portalRing = this.add.graphics().setDepth(5).setVisible(false);
 
     // Phaser >=3.60 replaced ParticleEmitterManager with a direct emitter:
     // add.particles(x, y, texture, config). Older Phaser (artifact runtime)
@@ -3114,6 +3291,56 @@ class ArenaScene extends Phaser.Scene {
           this.monBlink = false;
           this.refreshMonsterTexture();
         });
+      },
+    });
+
+    // Occasional taunt hop so idle monsters feel alive, not statues.
+    this.time.addEvent({
+      delay: 5200,
+      loop: true,
+      callback: () => {
+        if (this.reducedMotion || !this.monParams || !this.monBox.visible) return;
+        const homeY = this.monBox.y;
+        this.tweens.add({
+          targets: this.monBox,
+          y: homeY - (this.monParams.damaged ? 10 : 20),
+          angle: this.monParams.damaged ? -4 : 5,
+          duration: 190,
+          yoyo: true,
+          ease: "Quad.easeOut",
+          onComplete: () => this.monBox.setY(homeY).setAngle(0),
+        });
+        if (Math.random() < 0.5) {
+          this.floatText(this.monBox.x, homeY - 170, this.monParams.damaged ? "Gừ…!" : "!", "#ffb3d9", 22);
+        }
+      },
+    });
+
+    // Watchdog: if an entrance/attack tween ever stalls (tab throttling,
+    // tween conflicts), snap actors home so nobody stays invisible/stuck.
+    this.time.addEvent({
+      delay: 1000,
+      loop: true,
+      callback: () => {
+        if (this.tweens.timeScale < 1 && Date.now() - this.lastEffectAt > 600) {
+          this.tweens.timeScale = 1;
+        }
+        if (
+          this.monParams &&
+          this.monBox.visible &&
+          Date.now() - this.entranceAt > 1600 &&
+          (this.monBox.y < 0 || this.monBox.alpha < 0.9)
+        ) {
+          this.monBox
+            .setPosition(this.scale.width * 0.74, this.scale.height * 0.88)
+            .setScale(1)
+            .setAngle(0)
+            .setAlpha(1);
+          this.monShadow.setAlpha(0.45);
+        }
+        if (Date.now() - this.lastEffectAt > 1800 && this.petBox.x > this.scale.width * 0.45) {
+          this.layout();
+        }
       },
     });
 
@@ -3289,6 +3516,7 @@ class ArenaScene extends Phaser.Scene {
 
   private themeFor(seed: string | null, boss: boolean): ArenaTheme {
     if (!seed) return "night";
+    if (seed.startsWith("__grammar")) return "library";
     if (boss) return "volcano";
     if (categoryOf(seed) === "it") return "cyber";
     const themes: ArenaTheme[] = ["forest", "ocean", "ice", "night"];
@@ -3474,6 +3702,35 @@ class ArenaScene extends Phaser.Scene {
         for (let i = 0; i < 18; i++) {
           circle(ctx, ((i * 61 + 9) % 100) / 100 * W, h * (0.3 + ((i * 37) % 42) / 100), 2 + (i % 3));
           ctx.fill();
+        }
+      } else if (this.theme === "library") {
+        // towering bookshelves with glowing book spines + floating letters
+        for (let shelf = 0; shelf < 3; shelf++) {
+          const sy = groundY - h * (0.52 - shelf * 0.17);
+          ctx.fillStyle = T.far;
+          ctx.fillRect(0, sy + h * 0.13, W, 8);
+          let bx = 4;
+          let i = shelf * 13;
+          while (bx < W - 10) {
+            const bw = 13 + ((i * 29) % 12);
+            const bh = h * (0.09 + ((i * 37) % 5) / 100);
+            const spine = ["#6d4bd8", "#c9184a", "#1d7874", "#e0a81f", "#3d5a99", "#8a4a8e"][i % 6]!;
+            ctx.fillStyle = spine;
+            ctx.globalAlpha = 0.85;
+            ctx.fillRect(bx, sy + h * 0.13 - bh, bw, bh);
+            ctx.globalAlpha = 0.55;
+            ctx.fillStyle = "#ffe9a8";
+            ctx.fillRect(bx + 2, sy + h * 0.13 - bh + 5, bw - 4, 3);
+            ctx.globalAlpha = 1;
+            bx += bw + 3;
+            i++;
+          }
+        }
+        ctx.font = "800 20px 'Baloo 2', sans-serif";
+        ctx.textAlign = "center";
+        for (let i = 0; i < 10; i++) {
+          ctx.fillStyle = i % 2 ? "rgba(255,210,63,0.75)" : "rgba(184,243,255,0.7)";
+          ctx.fillText(["A", "S", "?", "V", "!", "ED", "ING", "B", "THE", "Q"][i]!, ((i * 97 + 30) % 100) / 100 * W, h * (0.14 + ((i * 43) % 30) / 100));
         }
       } else {
         // mountains / ice peaks / volcano cone
@@ -3713,16 +3970,16 @@ class ArenaScene extends Phaser.Scene {
 
   private monsterTextureKey() {
     if (!this.monParams) return "";
-    return `mon-${this.monParams.seed}-${this.monParams.boss ? "boss" : "std"}${this.monBlink ? "-blink" : ""}`;
+    return `mon-${this.monParams.seed}-${this.monParams.boss ? "boss" : "std"}${this.monParams.damaged ? "-hurt" : ""}${this.monBlink ? "-blink" : ""}`;
   }
 
   private refreshMonsterTexture() {
     if (!this.ready || !this.monParams) return;
     const key = this.monsterTextureKey();
     if (!this.textures.exists(key)) {
-      const { seed, boss } = this.monParams;
+      const { seed, boss, damaged } = this.monParams;
       this.makeCanvasTexture(key, TEX, TEX, (ctx) => {
-        drawMonster(ctx, TEX / 2, TEX - 24, seed, boss, DRAW_SCALE, this.monBlink);
+        drawMonster(ctx, TEX / 2, TEX - 24, seed, boss, DRAW_SCALE, this.monBlink, damaged);
       });
     }
     this.trackTexture(this.monTexCache, key, 6);
@@ -3730,7 +3987,12 @@ class ArenaScene extends Phaser.Scene {
     this.monReflect.setTexture(key);
   }
 
-  setMonster(seed: string | null, boss: boolean) {
+  setMonster(
+    seed: string | null,
+    boss: boolean,
+    damaged = false,
+    kind: "normal" | "boss" | "grammarBoss" = boss ? "boss" : "normal",
+  ) {
     if (!seed) {
       this.monParams = null;
       this.setTheme("night");
@@ -3742,38 +4004,211 @@ class ArenaScene extends Phaser.Scene {
       }
       return;
     }
-    const changed = this.monParams?.seed !== seed || this.monParams?.boss !== boss;
-    this.monParams = { seed, boss };
+    const changed =
+      this.monParams?.seed !== seed ||
+      this.monParams?.boss !== boss ||
+      this.monParams?.damaged !== damaged ||
+      this.monParams?.kind !== kind;
+    this.monParams = { seed, boss, damaged, kind };
     this.setTheme(this.themeFor(seed, boss));
     if (!this.ready) return;
     this.refreshMonsterTexture();
-    // Always (re)show: on a mid-battle reload the seed was stored before the
-    // scene was ready, so `changed` is false but the sprite is still hidden.
     this.monBox.setVisible(true).setAlpha(1).setAngle(0);
     this.monShadow.setVisible(true);
     this.monReflect.setVisible(true);
-    this.monAura.setVisible(boss).setTint(0xff5d73).setAlpha(0.5);
+    this.monAura
+      .setVisible(boss || kind === "grammarBoss")
+      .setTint(kind === "grammarBoss" ? 0x8b6cf0 : 0xff5d73)
+      .setAlpha(0.5);
     this.layout();
-    if (changed) {
-      // entrance: drop-in pop with a dust burst; boss gets a warning beat
-      this.monBox.setScale(0.55).setY(this.monBox.y - 34);
+    if (!changed) {
+      this.monBox.setScale(1);
+      return;
+    }
+    this.entranceAt = Date.now();
+    this.playEntrance(seed, boss, damaged, kind);
+  }
+
+  setCombo(combo: number) {
+    this.comboCount = combo;
+  }
+
+  /** Varied monster entrances: sky-drop, portal rise, dash-in, smoke pop;
+   *  bosses darken the arena with lightning/runes and a name banner. */
+  private playEntrance(
+    seed: string,
+    boss: boolean,
+    damaged: boolean,
+    kind: "normal" | "boss" | "grammarBoss",
+  ) {
+    const w = this.scale.width;
+    const h = this.scale.height;
+    const homeX = w * 0.74;
+    const homeY = h * 0.88;
+    const big = boss || kind === "grammarBoss";
+    const finish = () => {
+      this.monBox.setPosition(homeX, homeY).setScale(1).setAngle(0).setAlpha(1);
+      this.monShadow.setAlpha(0.45);
+      this.poof.explode(this.fxCount(big ? 18 : 9), homeX, homeY - 10);
+      if (big) {
+        this.floatText(
+          homeX,
+          homeY - 190,
+          kind === "grammarBoss" ? "TRÙM NGỮ PHÁP!" : "BOSS!",
+          "#ffb340",
+          32,
+        );
+      } else if (damaged) {
+        this.floatText(homeX, homeY - 178, "Nó quay lại rồi!", "#ff8fab", 20);
+      }
+    };
+    if (this.reducedMotion) {
+      this.monBox.setPosition(homeX, homeY).setScale(1).setAlpha(0);
+      this.tweens.add({ targets: this.monBox, alpha: 1, duration: 260, onComplete: finish });
+      return;
+    }
+    if (big) {
+      // Arena darkens, lightning cracks, runes ring the landing spot.
+      this.darkOverlay.setAlpha(0);
+      this.tweens.add({ targets: this.darkOverlay, alpha: 0.55, duration: 240, yoyo: true, hold: 420 });
+      const bolt = this.add.graphics().setDepth(9);
+      bolt.lineStyle(4, 0xffe66d, 0.95);
+      let bx = homeX + 30;
+      bolt.beginPath();
+      bolt.moveTo(bx, 0);
+      for (let i = 1; i <= 5; i++) {
+        bx += (i % 2 ? -1 : 1) * (14 + Math.random() * 16);
+        bolt.lineTo(bx, (homeY / 5) * i);
+      }
+      bolt.strokePath();
+      bolt.lineStyle(2, 0xffffff, 0.9);
+      bolt.strokePath();
+      this.tweens.add({
+        targets: bolt,
+        alpha: 0,
+        duration: 420,
+        delay: 120,
+        onComplete: () => bolt.destroy(),
+      });
+      this.cameras.main.flash(200, 255, 230, 150, false);
+      this.cameras.main.shake(320, 0.008);
+      this.rings.clear().setVisible(true).setAlpha(0.95).setScale(0.4);
+      this.rings.setPosition(homeX, homeY - 70);
+      for (const [radius, width, col] of [[80, 5, 0xffd23f], [104, 3.5, 0x8b6cf0], [128, 2.5, 0xffffff]] as const) {
+        this.rings.lineStyle(width, col, 0.9).strokeCircle(0, 0, radius);
+      }
+      this.tweens.add({
+        targets: this.rings,
+        scale: 1.35,
+        angle: 90,
+        alpha: 0,
+        duration: 850,
+        ease: "Quad.easeOut",
+        onComplete: () => this.rings.setVisible(false),
+      });
+      this.monBox.setPosition(homeX, -90).setScale(1.15);
+      this.monShadow.setAlpha(0.12);
       this.tweens.add({
         targets: this.monBox,
-        scale: 1,
-        y: this.scale.height * 0.88,
-        duration: boss ? 420 : 300,
-        ease: "Back.easeOut",
+        y: homeY,
+        duration: 620,
+        ease: "Bounce.easeOut",
+        onComplete: finish,
+      });
+      this.tweens.add({ targets: this.monShadow, alpha: 0.45, duration: 620 });
+      return;
+    }
+    const variant = hashCode(seed + (damaged ? ":hurt" : "")) % 4;
+    if (variant === 0) {
+      // Drop from the sky with squash + dust; shadow grows as it falls.
+      this.monBox.setPosition(homeX, -70).setScale(0.96, 1.08);
+      this.monShadow.setAlpha(0.1).setScale(0.55);
+      this.tweens.add({
+        targets: this.monBox,
+        y: homeY,
+        duration: 480,
+        ease: "Bounce.easeOut",
         onComplete: () => {
-          this.poof.explode(this.fxCount(boss ? 16 : 8), this.monBox.x, this.monBox.y - 8);
-          if (boss) {
-            if (!this.reducedMotion) this.cameras.main.shake(180, 0.006);
-            this.cameras.main.flash(220, 255, 90, 90, false);
-            this.floatText(this.monBox.x, this.monBox.y - 156, "BOSS!", "#ffb340", 34);
-          }
+          this.tweens.add({
+            targets: this.monBox,
+            scaleX: 1.14,
+            scaleY: 0.84,
+            duration: 90,
+            yoyo: true,
+            onComplete: finish,
+          });
         },
       });
+      this.tweens.add({ targets: this.monShadow, alpha: 0.45, scaleX: 1, scaleY: 1, duration: 480 });
+    } else if (variant === 1) {
+      // Rise through a glowing portal ring.
+      this.portalRing.clear().setVisible(true).setAlpha(1).setPosition(homeX, homeY - 6);
+      for (const [rx, col, lw] of [[72, 0x8b6cf0, 6], [56, 0xffd23f, 3.5], [88, 0xffffff, 2]] as const) {
+        this.portalRing.lineStyle(lw, col, 0.9).strokeEllipse(0, 0, rx * 2, rx * 0.52);
+      }
+      this.monBox.setPosition(homeX, homeY + 66).setScale(0.7).setAlpha(0);
+      this.tweens.add({
+        targets: this.monBox,
+        y: homeY,
+        alpha: 1,
+        scale: 1,
+        duration: 560,
+        ease: "Back.easeOut",
+        onComplete: finish,
+      });
+      this.tweens.add({
+        targets: this.portalRing,
+        alpha: 0,
+        scaleX: 1.5,
+        scaleY: 1.9,
+        duration: 620,
+        ease: "Quad.easeOut",
+        onComplete: () => this.portalRing.setVisible(false).setScale(1),
+      });
+      this.sparks.explode(this.fxCount(16), homeX, homeY - 30);
+    } else if (variant === 2) {
+      // Dash in from the right with speed lines.
+      const lines = this.add.graphics().setDepth(5);
+      lines.lineStyle(3.5, 0xffffff, 0.65);
+      for (let i = 0; i < 6; i++) {
+        const ly = homeY - 130 + i * 22;
+        lines.beginPath();
+        lines.moveTo(w + 10, ly);
+        lines.lineTo(w - 90 - (i % 3) * 36, ly);
+        lines.strokePath();
+      }
+      this.monBox.setPosition(w + 110, homeY - 16).setAngle(-7).setScale(1.06, 0.94);
+      this.tweens.add({
+        targets: this.monBox,
+        x: homeX,
+        y: homeY,
+        angle: 0,
+        duration: 420,
+        ease: "Quad.easeOut",
+        onComplete: finish,
+      });
+      this.tweens.add({
+        targets: lines,
+        x: -w * 0.5,
+        alpha: 0,
+        duration: 460,
+        ease: "Quad.easeOut",
+        onComplete: () => lines.destroy(),
+      });
     } else {
-      this.monBox.setScale(1);
+      // Pop out of a smoke puff, spinning in.
+      this.monBox.setPosition(homeX, homeY - 44).setScale(0.1).setAngle(-160).setAlpha(0);
+      this.poof.explode(this.fxCount(20), homeX, homeY - 70);
+      this.tweens.add({
+        targets: this.monBox,
+        y: homeY,
+        scale: 1,
+        angle: 0,
+        alpha: 1,
+        duration: 520,
+        ease: "Back.easeOut",
+        onComplete: finish,
+      });
     }
   }
 
@@ -3834,14 +4269,19 @@ class ArenaScene extends Phaser.Scene {
 
   private hitStop() {
     if (this.reducedMotion) return;
-    this.tweens.timeScale = 0.12;
+    this.tweens.timeScale = 0.18;
     window.setTimeout(() => {
       this.tweens.timeScale = 1;
-    }, 70);
+    }, 80);
+    // Belt and braces: a second restore in case the first timer is lost.
+    window.setTimeout(() => {
+      if (this.tweens.timeScale < 1) this.tweens.timeScale = 1;
+    }, 350);
   }
 
   playEffect(type: ArenaEffect) {
     if (!this.ready || type === "none") return;
+    this.lastEffectAt = Date.now();
     const w = this.scale.width;
     const petHome = { x: this.petBox.x, y: this.petBox.y };
     const monHome = { x: w * 0.74, y: this.monBox.y };
@@ -3849,7 +4289,31 @@ class ArenaScene extends Phaser.Scene {
     const petAccent = parseInt(sp.colors.accent.replace("#", ""), 16);
     switch (type) {
       case "petAttack": {
-        // anticipation crouch, then lunge with an elemental slash trail
+        // anticipation crouch, then dash-lunge with motion-trail ghosts and
+        // an elemental slash; combo streaks escalate size/particles/text.
+        const combo = this.comboCount;
+        const power = 1 + Math.min(combo, 8) * 0.09;
+        if (!this.reducedMotion) {
+          for (let i = 0; i < 4; i++) {
+            const ghost = this.add
+              .image(petHome.x, petHome.y, this.petSprite.texture.key)
+              .setOrigin(0.5, 1)
+              .setDisplaySize(this.petSprite.displayWidth, this.petSprite.displayHeight)
+              .setAlpha(0.34 - i * 0.07)
+              .setTint(petAccent)
+              .setDepth(5.5);
+            this.tweens.add({
+              targets: ghost,
+              x: monHome.x - 74 - i * 26,
+              y: petHome.y - 38 + i * 7,
+              alpha: 0,
+              duration: 330 + i * 55,
+              delay: 105 + i * 36,
+              ease: "Quad.easeOut",
+              onComplete: () => ghost.destroy(),
+            });
+          }
+        }
         this.tweens.add({
           targets: this.petBox,
           x: petHome.x - 14,
@@ -3869,10 +4333,25 @@ class ArenaScene extends Phaser.Scene {
               ease: "Quad.easeOut",
               onYoyo: () => {
                 this.hitStop();
-                if (!this.reducedMotion) this.cameras.main.shake(90, 0.004);
+                if (!this.reducedMotion) this.cameras.main.shake(90 + combo * 12, 0.004 + combo * 0.0006);
                 this.monSprite.setTintFill(0xffffff);
-                this.sparks.explode(this.fxCount(20), monHome.x, monHome.y - 78);
+                this.cameras.main.flash(90, 255, 255, 255, false);
+                this.sparks.explode(this.fxCount(Math.round(20 * power)), monHome.x, monHome.y - 78);
                 this.slashTrail(monHome.x - 6, monHome.y - 80, petAccent, false);
+                if (combo >= 2) {
+                  this.slashTrail(monHome.x - 2, monHome.y - 66, 0xffd23f, true);
+                }
+                // knockback + squash on the monster
+                this.tweens.add({
+                  targets: this.monBox,
+                  x: monHome.x + 20 * power,
+                  scaleX: 1.12,
+                  scaleY: 0.86,
+                  duration: 95,
+                  yoyo: true,
+                  ease: "Quad.easeOut",
+                  onComplete: () => this.monBox.setPosition(monHome.x, monHome.y).setScale(1),
+                });
                 // Companion support: visual-only hop + sparkle on alternate hits.
                 this.supportCount++;
                 if (this.compParams.length > 0 && this.supportCount % 2 === 0) {
@@ -3897,7 +4376,10 @@ class ArenaScene extends Phaser.Scene {
                     });
                   }
                 }
-                this.floatText(monHome.x, monHome.y - 168, "+10 XP", "#ffe66d", 25);
+                this.floatText(monHome.x, monHome.y - 168, `-${Math.round(48 * power)}`, "#ffffff", Math.round(27 * power));
+                if (combo >= 3) {
+                  this.floatText(petHome.x + 40, petHome.y - 196, `COMBO x${combo}!`, "#ffd23f", 24 + Math.min(combo, 6) * 2);
+                }
                 this.tweens.add({
                   targets: this.monBox,
                   x: monHome.x + 11,
@@ -3917,6 +4399,26 @@ class ArenaScene extends Phaser.Scene {
         break;
       }
       case "petHit": {
+        // Monster counterattack: a glowing orb streaks in first, then it lunges.
+        if (!this.reducedMotion) {
+          const orb = this.add
+            .image(monHome.x - 40, monHome.y - 92, "spark")
+            .setDepth(9)
+            .setScale(1.5)
+            .setTint(0xff5d73);
+          this.tweens.add({
+            targets: orb,
+            x: petHome.x + 18,
+            y: petHome.y - 80,
+            scale: 2.4,
+            duration: 300,
+            ease: "Quad.easeIn",
+            onComplete: () => {
+              this.sparks.explode(this.fxCount(12), petHome.x, petHome.y - 80);
+              orb.destroy();
+            },
+          });
+        }
         this.tweens.add({
           targets: this.monBox,
           x: monHome.x + 14,
@@ -3981,6 +4483,25 @@ class ArenaScene extends Phaser.Scene {
             this.monAura.setVisible(false);
           },
         });
+        // soul wisp floats up and dissolves into stars
+        if (!this.reducedMotion) {
+          const soul = this.add
+            .image(monHome.x, monHome.y - 84, "spark")
+            .setDepth(9)
+            .setScale(2.2)
+            .setTint(0xb8f3ff)
+            .setAlpha(0.95);
+          this.tweens.add({
+            targets: soul,
+            y: monHome.y - 240,
+            x: monHome.x + 26,
+            alpha: 0,
+            scale: 0.6,
+            duration: 950,
+            ease: "Sine.easeOut",
+            onComplete: () => soul.destroy(),
+          });
+        }
         // victory bounce
         this.tweens.add({
           targets: this.petBox,
@@ -4065,6 +4586,87 @@ class ArenaScene extends Phaser.Scene {
         this.hearts.explode(this.fxCount(8), monHome.x, monHome.y - 110);
         this.floatText(monHome.x, monHome.y - 188, "RỚT TRỨNG!", "#ffd23f", 30);
         if (!this.reducedMotion) this.cameras.main.shake(120, 0.003);
+        // The egg arcs out of the monster toward the nest corner.
+        const egg = this.add
+          .image(monHome.x, monHome.y - 90, "pet-egg")
+          .setDepth(10)
+          .setDisplaySize(54, 54);
+        const start = { x: monHome.x, y: monHome.y - 90 };
+        const end = { x: 44, y: 46 };
+        const flight = { t: 0 };
+        this.tweens.add({
+          targets: flight,
+          t: 1,
+          duration: this.reducedMotion ? 300 : 900,
+          ease: "Sine.easeInOut",
+          onUpdate: () => {
+            const t = flight.t;
+            egg.x = start.x + (end.x - start.x) * t;
+            egg.y = start.y + (end.y - start.y) * t - Math.sin(t * Math.PI) * 110;
+            egg.angle = t * 320;
+            const sc = 54 * (1 - t * 0.35);
+            egg.setDisplaySize(sc, sc);
+          },
+          onComplete: () => {
+            this.sparks.explode(this.fxCount(14), end.x, end.y);
+            this.floatText(end.x + 26, end.y + 30, "vào tổ!", "#ffd23f", 18);
+            egg.destroy();
+          },
+        });
+        break;
+      }
+      case "monsterWeaken": {
+        // HP segment shatters: shards burst, monster staggers but survives.
+        this.sparks.explode(this.fxCount(26), monHome.x, monHome.y - 120);
+        this.floatText(monHome.x, monHome.y - 186, "VỠ 1 MÁU!", "#ff8fab", 26);
+        this.tweens.add({
+          targets: this.monBox,
+          angle: -9,
+          x: monHome.x + 16,
+          scaleY: 0.9,
+          duration: 130,
+          yoyo: true,
+          repeat: 1,
+          ease: "Quad.easeOut",
+          onComplete: () => this.monBox.setPosition(monHome.x, monHome.y).setAngle(0).setScale(1),
+        });
+        break;
+      }
+      case "phaseShift": {
+        this.cameras.main.flash(320, 139, 108, 240, false);
+        if (!this.reducedMotion) this.cameras.main.shake(200, 0.005);
+        this.rings.clear().setVisible(true).setAlpha(0.95).setScale(0.3);
+        this.rings.setPosition(w / 2, this.scale.height * 0.52);
+        for (const [radius, width, col] of [[70, 6, 0xff5d73], [98, 4, 0xffd23f], [126, 3, 0xffffff]] as const) {
+          this.rings.lineStyle(width, col, 0.9).strokeCircle(0, 0, radius);
+        }
+        this.tweens.add({
+          targets: this.rings,
+          scale: 1.7,
+          angle: 120,
+          alpha: 0,
+          duration: 900,
+          ease: "Quad.easeOut",
+          onComplete: () => this.rings.setVisible(false),
+        });
+        this.floatText(w / 2, this.scale.height * 0.4, "TỰ LUẬN!", "#ff8fab", 36);
+        this.sparks.explode(this.fxCount(34), w / 2, this.scale.height * 0.52);
+        break;
+      }
+      case "bossRoar": {
+        if (!this.reducedMotion) this.cameras.main.shake(380, 0.009);
+        this.cameras.main.flash(240, 255, 90, 90, false);
+        this.floatText(monHome.x, monHome.y - 200, "GÀO!!!", "#ffb340", 34);
+        this.tweens.add({
+          targets: this.monBox,
+          scale: 1.16,
+          angle: -4,
+          duration: 200,
+          yoyo: true,
+          repeat: 1,
+          ease: "Quad.easeOut",
+          onComplete: () => this.monBox.setScale(1).setAngle(0),
+        });
         break;
       }
       case "eggWobble": {
@@ -4085,11 +4687,11 @@ class ArenaScene extends Phaser.Scene {
   }
 }
 
-export function Arena({ petSpecies, petStage, petMood, companions = [], monsterSeed, monsterBoss = false, effect }: ArenaProps) {
+export function Arena({ petSpecies, petStage, petMood, companions = [], monsterSeed, monsterBoss = false, monsterDamaged = false, monsterKind, combo = 0, effect }: ArenaProps) {
   const parentRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<ArenaScene | null>(null);
-  const propsRef = useRef({ petSpecies, petStage, petMood, companions, monsterSeed, monsterBoss });
-  propsRef.current = { petSpecies, petStage, petMood, companions, monsterSeed, monsterBoss };
+  const propsRef = useRef({ petSpecies, petStage, petMood, companions, monsterSeed, monsterBoss, monsterDamaged, monsterKind, combo });
+  propsRef.current = { petSpecies, petStage, petMood, companions, monsterSeed, monsterBoss, monsterDamaged, monsterKind, combo };
 
   useEffect(() => {
     if (!parentRef.current) return;
@@ -4099,7 +4701,8 @@ export function Arena({ petSpecies, petStage, petMood, companions = [], monsterS
       const p = propsRef.current;
       scene.setPet(p.petSpecies, p.petStage, p.petMood);
       scene.setCompanions(p.companions);
-      scene.setMonster(p.monsterSeed, p.monsterBoss);
+      scene.setCombo(p.combo);
+      scene.setMonster(p.monsterSeed, p.monsterBoss, p.monsterDamaged, p.monsterKind);
     };
     const game = new Phaser.Game({
       type: Phaser.AUTO,
@@ -4132,8 +4735,12 @@ export function Arena({ petSpecies, petStage, petMood, companions = [], monsterS
   }, [companionsKey]);
 
   useEffect(() => {
-    sceneRef.current?.setMonster(monsterSeed, monsterBoss);
-  }, [monsterSeed, monsterBoss]);
+    sceneRef.current?.setMonster(monsterSeed, monsterBoss, monsterDamaged, monsterKind);
+  }, [monsterSeed, monsterBoss, monsterDamaged, monsterKind]);
+
+  useEffect(() => {
+    sceneRef.current?.setCombo(combo);
+  }, [combo]);
 
   useEffect(() => {
     if (effect.type !== "none") sceneRef.current?.playEffect(effect.type);

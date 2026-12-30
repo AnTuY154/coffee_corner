@@ -7,11 +7,18 @@ export type Phase =
   | "review"
   | "reviewDefeat"
   | "relearn"
-  // New-word flow: learn pass (10 cards) → grammar lesson → battle.
-  // ("newIntro" from older saves is mapped to "newLearn" in storage.ts.)
+  // New-word flow: learn pass (10 cards) → ALL trắc nghiệm → transition
+  // banner → ALL tự luận (grammar theory embedded) → synthesis lesson →
+  // grammar final boss. Legacy "grammar"/"newBattle" saves are mapped in
+  // storage.ts; the two names stay in the union for that migration only.
   | "newLearn"
   | "grammar"
   | "newBattle"
+  | "newMc"
+  | "newTransition"
+  | "newFree"
+  | "grammarSynthesis"
+  | "grammarBoss"
   | "newDefeat"
   | "complete";
 
@@ -101,9 +108,15 @@ export interface SessionState {
   grammarDone: boolean; // today's grammar card completed (unlocks battle)
   grammarCorrect: boolean | null; // mini-check first-attempt result today
   learnReturn: "battle" | null; // re-opened learn pass from battle
-  // New-word monsters have 2 HP: stage 0 = trắc nghiệm, stage 1 = tự luận
-  // điền chỗ trống. Persisted so reload keeps the HP segment.
+  // New-word monsters have 2 HP, but the blocks are separated: the whole
+  // trắc nghiệm block (hpStage 0) runs first, then the whole tự luận
+  // block (hpStage 1) against the same weakened monsters.
   hpStage: number;
+  combo: number; // consecutive correct answers (escalating attack FX)
+  bossStage: number; // grammar final boss HP segment 0..2
+  bossWrong: number; // wrong answers during the grammar boss
+  grammarBossDone: boolean;
+  theorySeen: boolean; // theory strip starts expanded, then remembers
 }
 
 /** Long-term grammar progress across the 90-lesson curriculum. */
@@ -135,7 +148,7 @@ export interface GameState {
   pendingMeal: boolean;
   grammar: GrammarProgress;
   session: SessionState;
-  settings: { voiceURI: string | null; rate: number };
+  settings: { voiceURI: string | null; rate: number; sfxMuted: boolean };
 }
 
 export const STAGE_NAMES = ["Trứng", "Bé con", "Nhóc tì", "Thiếu niên", "Huyền thoại"];
@@ -237,6 +250,11 @@ export function buildSession(state: Omit<GameState, "session">, today: string): 
     grammarCorrect: null,
     learnReturn: null,
     hpStage: 0,
+    combo: 0,
+    bossStage: 0,
+    bossWrong: 0,
+    grammarBossDone: false,
+    theorySeen: false,
   };
 }
 
@@ -290,7 +308,7 @@ export function initialState(today: string): GameState {
     lastCompletedDate: null,
     pendingMeal: false,
     grammar: emptyGrammarProgress(),
-    settings: { voiceURI: null, rate: 0.92 },
+    settings: { voiceURI: null, rate: 0.92, sfxMuted: false },
   };
   return { ...base, session: buildSession(base, today) };
 }
@@ -357,10 +375,11 @@ export function rollEggDrop(
   isBoss: boolean,
   today: string,
   force?: "normal" | "boss" | "pity",
+  rateOverride?: number,
 ): { egg: EggItem | null; pityCounter: number } {
   const defeatsSinceDrop = state.pityCounter + 1;
   const guaranteed = force === "pity" || defeatsSinceDrop >= EGG_PITY_LIMIT;
-  const rate = isBoss || force === "boss" ? EGG_DROP_RATE_BOSS : EGG_DROP_RATE_NORMAL;
+  const rate = rateOverride ?? (isBoss || force === "boss" ? EGG_DROP_RATE_BOSS : EGG_DROP_RATE_NORMAL);
   const dropped = force !== undefined || guaranteed || Math.random() < rate;
   if (!dropped) return { egg: null, pityCounter: defeatsSinceDrop };
   return {
@@ -508,6 +527,7 @@ export type QuestionType =
   | "listenWrite" // hear word -> type it
   | "fillWrite" // blank in example -> type missing word
   | "collocationWrite" // blank in collocation -> type missing word
+  | "grammarFill" // grammar boss HP2: typed fill of the lesson exercise
   | "sentence"; // write your own sentence using the word
 
 export interface Question {
@@ -521,7 +541,7 @@ export interface Question {
 }
 
 export const MC_TYPES: QuestionType[] = ["meaning", "reverse", "fill", "collocation", "listenChoose"];
-export const FREE_TYPES: QuestionType[] = ["translate", "listenWrite", "fillWrite", "collocationWrite", "sentence"];
+export const FREE_TYPES: QuestionType[] = ["translate", "listenWrite", "fillWrite", "collocationWrite", "grammarFill", "sentence"];
 
 export function formatOfType(type: QuestionType): QuestionFormat {
   return FREE_TYPES.includes(type) ? "free" : "mc";
@@ -548,12 +568,15 @@ export function questionTypeFor(
     const bossTypes: QuestionType[] = ["sentence", "translate", "listenWrite", "fillWrite"];
     return bossTypes[attempt % bossTypes.length] ?? "sentence";
   }
-  let free = index % 2 === 1;
-  if (kind === "review" && !free && stat && (stat.wrong > 0 || stat.hints > 0) && index % 8 === 2) {
-    free = true; // weak words get typed recall, not just recognition
-  }
-  const ordinal = Math.floor(index / 2);
-  const types = free ? FREE_TYPES : MC_TYPES;
+  // Review order: the whole trắc nghiệm block first, then the whole
+  // tự luận block (weak words already sit later via requeue).
+  const mcCount = Math.ceil(queueLength / 2);
+  const free = index >= mcCount;
+  void stat;
+  const ordinal = free ? index - mcCount : index;
+  const types = free
+    ? (["fillWrite", "translate", "listenWrite", "collocationWrite"] as QuestionType[])
+    : MC_TYPES;
   return types[(ordinal + attempt) % types.length] ?? types[0]!;
 }
 
@@ -570,18 +593,23 @@ export function newBattleQuestionType(
   index: number,
   attempt: number,
 ): QuestionType {
+  void isBoss;
   if (hpStage === 0) {
-    if (isBoss) return "grammarMc";
+    // Trắc nghiệm block: every monster's first HP, in sequence.
     return MC_TYPES[(index + attempt) % MC_TYPES.length] ?? "meaning";
   }
-  if (isBoss) {
-    const bossTypes: QuestionType[] = ["sentence", "fillWrite", "translate", "listenWrite"];
-    return bossTypes[attempt % bossTypes.length] ?? "sentence";
-  }
-  // Fill-blank typed: example sentence first, collocation blank on retry,
-  // then translate as a last variant so the answer is never just copied.
+  // Tự luận block: typed fill-blank in a sentence (grammar theory is
+  // embedded in the question card); retries vary the blank's context.
   const fillTypes: QuestionType[] = ["fillWrite", "collocationWrite", "fillWrite", "translate"];
   return fillTypes[attempt % fillTypes.length] ?? "fillWrite";
+}
+
+/** Grammar final boss: HP1 MC grammar, HP2 typed grammar fill, HP3 sentence. */
+export function grammarBossQuestionType(bossStage: number, attempt: number): QuestionType {
+  if (bossStage === 0) return "grammarMc";
+  if (bossStage === 1) return attempt % 2 === 0 ? "grammarFill" : "fillWrite";
+  const types: QuestionType[] = ["sentence", "grammarFill", "sentence"];
+  return types[attempt % types.length] ?? "sentence";
 }
 
 function distractors(entry: WordEntry, pool: WordEntry[], count: number): WordEntry[] {
@@ -610,8 +638,10 @@ export function makeQuestion(
   const format = formatOfType(type);
   const xp =
     type === "grammarMc"
-      ? 8
-      : (type === "sentence" ? 16 : format === "free" ? 12 : 10) + (isBoss ? 6 : 0);
+      ? 10
+      : type === "grammarFill"
+        ? 14
+        : (type === "sentence" ? 16 : format === "free" ? 12 : 10) + (isBoss ? 6 : 0);
   if (type === "grammarMc" && grammarLesson) {
     // Retry variant: the lesson's fill-blank exercise as a choice question,
     // so a wrong first try never just repeats the revealed answer.
@@ -630,6 +660,9 @@ export function makeQuestion(
       options: shuffle(grammarLesson.mc.options),
       answer: grammarLesson.mc.answer, xp, isBoss,
     };
+  }
+  if (type === "grammarFill" && grammarLesson) {
+    return { type, format, entry, options: [], answer: grammarLesson.fill.answer, xp, isBoss };
   }
   if (format === "free") {
     return { type, format, entry, options: [], answer: entry.word, xp, isBoss };

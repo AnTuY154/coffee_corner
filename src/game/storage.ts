@@ -67,14 +67,25 @@ const PHASES: Phase[] = [
   "reviewDefeat",
   "relearn",
   "newLearn",
-  "grammar",
-  "newBattle",
+  "newMc",
+  "newTransition",
+  "newFree",
+  "grammarSynthesis",
+  "grammarBoss",
   "newDefeat",
   "complete",
 ];
 // Older saves used "newIntro" (one monster intro at a time); it maps onto
 // the learn pass so a mid-session save resumes learning, not battling.
-const LEGACY_PHASES: Record<string, Phase> = { newIntro: "newLearn" };
+// Legacy phases from the previous order (grammar card before battle,
+// interleaved 2-HP monsters). "grammar" meant learn was done and battle
+// had not started -> start the trắc nghiệm block. "newBattle" maps by
+// hpStage below. Both names stay readable so mid-session saves resume.
+const LEGACY_PHASES: Record<string, Phase> = {
+  newIntro: "newLearn",
+  grammar: "newMc",
+  newBattle: "newMc",
+};
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -374,7 +385,12 @@ function validateGameState(value: unknown): GameState | null {
       newDay: session.newDay,
       reviewDone: session.reviewDone,
       newDone: session.newDone,
-      phase: LEGACY_PHASES[session.phase as string] ?? (session.phase as Phase),
+      phase:
+        session.phase === "newBattle"
+          ? session.hpStage === 1
+            ? "newFree"
+            : "newMc"
+          : (LEGACY_PHASES[session.phase as string] ?? (session.phase as Phase)),
       queue: session.queue,
       index: session.index,
       hearts: session.hearts,
@@ -404,10 +420,17 @@ function validateGameState(value: unknown): GameState | null {
           : null,
       learnReturn: session.learnReturn === "battle" ? "battle" : null,
       hpStage: session.hpStage === 1 ? 1 : 0,
+      combo: isNonNegInt(session.combo) ? Math.min(session.combo, 99) : 0,
+      bossStage:
+        session.bossStage === 1 || session.bossStage === 2 ? session.bossStage : 0,
+      bossWrong: isNonNegInt(session.bossWrong) ? session.bossWrong : 0,
+      grammarBossDone: session.grammarBossDone === true,
+      theorySeen: session.theorySeen === true,
     },
     settings: {
       voiceURI: typeof settings.voiceURI === "string" ? settings.voiceURI : null,
       rate: settings.rate,
+      sfxMuted: settings.sfxMuted === true,
     },
   };
 }

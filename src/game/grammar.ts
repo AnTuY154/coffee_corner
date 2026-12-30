@@ -179,3 +179,67 @@ export function gradeGrammarFill(input: string, lesson: GrammarLesson): boolean 
   const accepted = [lesson.fill.answer, ...lesson.fill.accepted].map(normalizeGrammarAnswer);
   return accepted.includes(typed);
 }
+
+// --- Theory embedded in every tự luận question ---
+const CUE_MARKERS = [
+  "yesterday", "tomorrow", "last night", "last week", "next week", "every day",
+  "always", "usually", "often", "sometimes", "never", "already", "just", "since",
+  "for", "if", "because", "although", "than", "more", "most", "will", "would",
+  "has", "have", "had", "is", "are", "was", "were", "do", "does", "did", "can",
+  "could", "must", "should", "might", "may", "going to", "used to", "in", "on",
+  "at", "to", "a", "an", "the",
+];
+
+export interface GrammarCue {
+  marker: string | null;
+  noteVi: string;
+}
+
+/** Find the grammar signal word in a sentence so the UI can highlight it
+ *  and the theory strip can point at it explicitly. */
+export function grammarCue(sentence: string, lesson: GrammarLesson): GrammarCue {
+  const lower = ` ${sentence.toLowerCase()} `;
+  for (const marker of CUE_MARKERS) {
+    if (lower.includes(` ${marker} `) || lower.includes(` ${marker},`) || lower.includes(` ${marker}.`)) {
+      return {
+        marker,
+        noteVi: `Dấu hiệu trong câu là “${marker}” — nó cho biết phải dùng cấu trúc “${lesson.titleVi}”: ${lesson.formula}.`,
+      };
+    }
+  }
+  return {
+    marker: null,
+    noteVi: `Câu này luyện cấu trúc “${lesson.titleVi}”: ${lesson.formula}. Đọc kỹ chủ ngữ và thì của câu trước khi điền.`,
+  };
+}
+
+export interface TheoryAspect {
+  label: string;
+  textVi: string;
+}
+
+/** Rotate which facet of today's lesson each tự luận sentence exercises,
+ *  so ten questions do not repeat one identical strip. */
+export function theoryAspect(
+  lesson: GrammarLesson,
+  index: number,
+  sentence: string,
+): TheoryAspect {
+  const cue = grammarCue(sentence, lesson);
+  const aspects: TheoryAspect[] = [
+    { label: "Nhận diện dấu hiệu", textVi: cue.noteVi },
+    {
+      label: "Áp dụng công thức",
+      textVi: `Công thức: ${lesson.formula}. ${lesson.explanationVi.split(". ")[0]}.`,
+    },
+    {
+      label: "Tránh lỗi hay mắc",
+      textVi: `Lỗi hay mắc: “${lesson.mistake.wrong}” → đúng là “${lesson.mistake.right}”. ${lesson.mistake.noteVi}`,
+    },
+    {
+      label: "Đối chiếu ví dụ mẫu",
+      textVi: `Ví dụ của bài: “${lesson.examples[0]?.en}” (${lesson.examples[0]?.vi}). Câu của Anh dùng cùng cấu trúc đó.`,
+    },
+  ];
+  return aspects[index % aspects.length] ?? aspects[0]!;
+}
