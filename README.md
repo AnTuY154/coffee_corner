@@ -17,10 +17,21 @@ chính/đổi chỗ trong tab Đội pet).
 - **Không database, không server.** Toàn bộ tiến độ (loài pet, album, XP,
   từ đã học, chuỗi ngày, cài đặt giọng đọc) lưu trong `localStorage` của
   trình duyệt trên thiết bị, khóa `wordquest-pet:v1`; cache lựa chọn file
-  phát âm ở khóa `wordquest-pet:audio:v1`.
-- Phát âm ưu tiên bản ghi từ điển (Free Dictionary API, giọng Mỹ), giọng
-  máy trên thiết bị chỉ là dự phòng. Đây là kết nối mạng duy nhất của game
-  ngoài font chữ; tiến độ không bao giờ được gửi đi đâu.
+  phát âm ở khóa `wordquest-pet:audio:v2`.
+- Học trộn **trắc nghiệm + tự luận khoảng 50/50** mỗi buổi, có nhãn dạng
+  bài rõ ràng: trắc nghiệm (chọn nghĩa/từ, điền câu, cụm từ, nghe chọn) và
+  tự luận (dịch Việt→Anh gõ từ, nghe viết, điền từ gõ tay, đặt câu của
+  riêng mình). Boss cuối mỗi phần luôn là tự luận đặt câu, thưởng XP cao
+  hơn. Gõ sai 1 ký tự được tính "gần đúng" (hiện chính tả đúng, nửa XP,
+  không mất tim); câu tự đặt chấm bằng luật minh bạch (chứa từ đích, ≥5
+  từ, không chép câu mẫu), không giả vờ chấm ngữ pháp bằng AI.
+- Phát âm ưu tiên **bản ghi người thật** từ hai nguồn: Free Dictionary API
+  rồi Wiktionary/Wikimedia Commons (giọng Mỹ trước); đo trên mẫu 120 từ
+  (60 chung + 60 IT) độ phủ tăng từ 70% lên 95% so với một nguồn cũ.
+  Giọng máy trên thiết bị chỉ là dự phòng cho từ chưa có bản ghi (chủ yếu
+  thuật ngữ IT mới) và câu ví dụ dài; Cài đặt có chọn/nghe thử từng giọng
+  máy và chỉnh tốc độ. Đây là kết nối mạng duy nhất của game ngoài font
+  chữ; tiến độ không bao giờ được gửi đi đâu.
 
 > Lưu ý: xóa dữ liệu trình duyệt, đổi máy hoặc đổi trình duyệt sẽ mất tiến
 > độ. Trong **Cài đặt** có xuất sao lưu JSON (tải file hoặc sao chép) và

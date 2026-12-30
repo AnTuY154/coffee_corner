@@ -16,6 +16,24 @@ export interface WordStat {
   correct: number;
   wrong: number;
   lastSeen: string | null;
+  // Per-format accuracy (trắc nghiệm vs tự luận); older saves default to 0.
+  mcSeen: number;
+  mcCorrect: number;
+  freeSeen: number;
+  freeCorrect: number;
+  hints: number; // total hints opened for this word (weak-word signal)
+}
+
+export interface FormatCount {
+  seen: number;
+  correct: number;
+}
+export interface SessionFormatStats {
+  mc: FormatCount;
+  free: FormatCount;
+}
+export function emptyFormatStats(): SessionFormatStats {
+  return { mc: { seen: 0, correct: 0 }, free: { seen: 0, correct: 0 } };
 }
 
 export interface PetState {
@@ -69,6 +87,9 @@ export interface SessionState {
   relearnReturn: "review" | "new";
   battleId: number; // changes each time a battle (re)starts
   lastDropRollKey: string | null; // monster whose egg drop was already rolled (reload-safe)
+  formatStats: SessionFormatStats; // trắc nghiệm / tự luận counts this session
+  requeued: string[]; // review words already sent to the back of the queue once
+  bossIndex: number; // queue index of the Boss (fixed even if queue grows)
 }
 
 export interface GameState {
@@ -182,6 +203,9 @@ export function buildSession(state: Omit<GameState, "session">, today: string): 
     relearnReturn: "review",
     battleId: 0,
     lastDropRollKey: null,
+    formatStats: emptyFormatStats(),
+    requeued: [],
+    bossIndex: -1,
   };
 }
 
@@ -234,7 +258,7 @@ export function initialState(today: string): GameState {
     streak: 0,
     lastCompletedDate: null,
     pendingMeal: false,
-    settings: { voiceURI: null, rate: 0.95 },
+    settings: { voiceURI: null, rate: 0.92 },
   };
   return { ...base, session: buildSession(base, today) };
 }
@@ -437,22 +461,66 @@ export function hungerInfo(state: GameState, today: string): HungerInfo {
   };
 }
 
-// --- Questions ---
-export type QuestionType = "meaning" | "reverse" | "fill" | "listen" | "collocation";
+// --- Questions: trắc nghiệm (MC) + tự luận (free-response), ~50/50 ---
+export type QuestionFormat = "mc" | "free";
+export type QuestionType =
+  // Trắc nghiệm
+  | "meaning" // word -> choose meaning
+  | "reverse" // meaning -> choose word
+  | "fill" // blank in example -> choose word
+  | "collocation" // complete the collocation -> choose word
+  | "listenChoose" // hear word -> choose word
+  // Tự luận
+  | "translate" // Vietnamese meaning -> type English word
+  | "listenWrite" // hear word -> type it
+  | "fillWrite" // blank in example -> type missing word
+  | "sentence"; // write your own sentence using the word
 
 export interface Question {
   type: QuestionType;
+  format: QuestionFormat;
   entry: WordEntry;
-  options: string[]; // empty for listen/type
+  options: string[]; // empty for tự luận
   answer: string;
+  xp: number; // XP for a fully correct answer (boss / sentence pay more)
+  isBoss: boolean;
 }
 
-const REVIEW_TYPES: QuestionType[] = ["meaning", "fill", "reverse", "listen", "collocation"];
-const NEW_TYPES: QuestionType[] = ["meaning", "fill", "reverse"];
+export const MC_TYPES: QuestionType[] = ["meaning", "reverse", "fill", "collocation", "listenChoose"];
+export const FREE_TYPES: QuestionType[] = ["translate", "listenWrite", "fillWrite", "sentence"];
 
-export function questionTypeFor(kind: "review" | "new", index: number, attempt: number): QuestionType {
-  const types = kind === "review" ? REVIEW_TYPES : NEW_TYPES;
-  return types[(index + attempt) % types.length] ?? "meaning";
+export function formatOfType(type: QuestionType): QuestionFormat {
+  return FREE_TYPES.includes(type) ? "free" : "mc";
+}
+
+/**
+ * Pick the question type for one monster. Sessions alternate trắc nghiệm /
+ * tự luận roughly 50/50; the Boss (last monster) is always tự luận, first
+ * as a write-a-sentence challenge. In review, words previously answered
+ * wrong or hinted flip some would-be MC slots to tự luận. Retries
+ * (attempt > 0) keep the format and rotate the type within it.
+ */
+export function questionTypeFor(
+  kind: "review" | "new",
+  index: number,
+  attempt: number,
+  queueLength: number,
+  stat?: WordStat,
+  bossIndex?: number,
+): QuestionType {
+  const bossAt = bossIndex !== undefined && bossIndex >= 0 ? bossIndex : queueLength - 1;
+  const isBoss = queueLength > 1 && index === bossAt;
+  if (isBoss) {
+    const bossTypes: QuestionType[] = ["sentence", "translate", "listenWrite", "fillWrite"];
+    return bossTypes[attempt % bossTypes.length] ?? "sentence";
+  }
+  let free = index % 2 === 1;
+  if (kind === "review" && !free && stat && (stat.wrong > 0 || stat.hints > 0) && index % 8 === 2) {
+    free = true; // weak words get typed recall, not just recognition
+  }
+  const ordinal = Math.floor(index / 2);
+  const types = free ? FREE_TYPES : MC_TYPES;
+  return types[(ordinal + attempt) % types.length] ?? types[0]!;
 }
 
 function distractors(entry: WordEntry, pool: WordEntry[], count: number): WordEntry[] {
@@ -470,26 +538,134 @@ export function blankOut(sentence: string, word: string): string {
   return `${sentence.slice(0, idx)}_____${sentence.slice(end)}`;
 }
 
-export function makeQuestion(entry: WordEntry, type: QuestionType, pool: WordEntry[]): Question {
-  const fullPool = pool;
-  if (type === "listen") {
-    return { type, entry, options: [], answer: entry.word };
+export function makeQuestion(
+  entry: WordEntry,
+  type: QuestionType,
+  pool: WordEntry[],
+  isBoss = false,
+): Question {
+  const format = formatOfType(type);
+  const xp = (type === "sentence" ? 16 : format === "free" ? 12 : 10) + (isBoss ? 6 : 0);
+  if (format === "free") {
+    return { type, format, entry, options: [], answer: entry.word, xp, isBoss };
   }
-  const picks = distractors(entry, fullPool, 3);
+  const picks = distractors(entry, pool, 3);
   if (type === "meaning") {
     return {
-      type,
-      entry,
+      type, format, entry,
       options: shuffle([entry.meaning, ...picks.map((p) => p.meaning)]),
-      answer: entry.meaning,
+      answer: entry.meaning, xp, isBoss,
     };
   }
   return {
-    type,
-    entry,
+    type, format, entry,
     options: shuffle([entry.word, ...picks.map((p) => p.word)]),
-    answer: entry.word,
+    answer: entry.word, xp, isBoss,
   };
+}
+
+// --- Tự luận grading (transparent local rules, no fake AI grammar check) ---
+export function normalizeAnswer(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/[^a-z0-9'\-\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Common inflections accepted as the target word (supports, increased…). */
+export function wordVariants(word: string): string[] {
+  const w = word.toLowerCase();
+  const variants = new Set<string>([w, `${w}s`, `${w}es`, `${w}ed`, `${w}ing`, `${w}d`]);
+  if (w.endsWith("e")) {
+    variants.add(`${w.slice(0, -1)}ing`);
+    variants.add(`${w.slice(0, -1)}ed`);
+  }
+  if (w.endsWith("y") && !/[aeiou]y$/.test(w)) {
+    variants.add(`${w.slice(0, -1)}ies`);
+    variants.add(`${w.slice(0, -1)}ied`);
+  }
+  if (/[^aeiou][aeiou][^aeiouwxy]$/.test(w)) {
+    const doubled = w + w[w.length - 1];
+    variants.add(`${doubled}ed`);
+    variants.add(`${doubled}ing`);
+  }
+  return Array.from(variants);
+}
+
+function editDistance(a: string, b: string): number {
+  const rows = a.length + 1;
+  const cols = b.length + 1;
+  let prev = Array.from({ length: cols }, (_, j) => j);
+  for (let i = 1; i < rows; i++) {
+    const curr = [i];
+    for (let j = 1; j < cols; j++) {
+      curr[j] = Math.min(
+        (prev[j] ?? 0) + 1,
+        (curr[j - 1] ?? 0) + 1,
+        (prev[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    }
+    prev = curr;
+  }
+  return prev[cols - 1] ?? 99;
+}
+
+export type WordGrade = "correct" | "near" | "wrong";
+
+/** Grade a typed word: exact/inflected = correct; one typo (same first
+ *  letter) = "gần đúng" — no heart loss, reduced XP, spelling shown. */
+export function gradeWordAnswer(input: string, entry: WordEntry): WordGrade {
+  const typed = normalizeAnswer(input).replace(/[\s-]/g, "");
+  if (!typed) return "wrong";
+  const variants = wordVariants(entry.word).map((v) => v.replace(/[\s-]/g, ""));
+  if (variants.includes(typed)) return "correct";
+  const near = variants.some(
+    (v) => typed.length >= 3 && typed[0] === v[0] && editDistance(typed, v) === 1,
+  );
+  return near ? "near" : "wrong";
+}
+
+export interface SentenceGrade {
+  ok: boolean;
+  /** Hard problems (sentence rejected) in Vietnamese. */
+  problems: string[];
+  /** Soft notes (accepted, but worth fixing): capital / punctuation. */
+  notes: string[];
+  wordCount: number;
+}
+
+/**
+ * Grade a write-your-own-sentence answer with explicit rules only:
+ * at least 5 words, contains the target word (or an inflection), and is
+ * not the model example copied back. Capital letter and final
+ * punctuation are soft notes, not failures.
+ */
+export function gradeSentence(input: string, entry: WordEntry): SentenceGrade {
+  const trimmed = input.trim();
+  const tokens = normalizeAnswer(trimmed).split(" ").filter(Boolean);
+  const problems: string[] = [];
+  const notes: string[] = [];
+  if (tokens.length < 5) {
+    problems.push(`Câu quá ngắn (${tokens.length}/5 từ tối thiểu) — viết dài hơn một chút nhé.`);
+  }
+  const variants = new Set(wordVariants(entry.word));
+  if (!tokens.some((t) => variants.has(t))) {
+    problems.push(`Câu chưa chứa từ đích “${entry.word}”.`);
+  }
+  const normalizedInput = normalizeAnswer(trimmed);
+  const normalizedExample = normalizeAnswer(entry.example);
+  if (normalizedInput === normalizedExample || normalizedInput.includes(normalizedExample)) {
+    problems.push("Câu này trùng với câu mẫu — Anh tự đặt một câu khác nhé.");
+  }
+  if (trimmed && !/^[A-Z]/.test(trimmed)) {
+    notes.push("Nhớ viết hoa chữ cái đầu câu.");
+  }
+  if (trimmed && !/[.!?]$/.test(trimmed)) {
+    notes.push("Nhớ thêm dấu chấm cuối câu.");
+  }
+  return { ok: problems.length === 0, problems, notes, wordCount: tokens.length };
 }
 
 export function entryOf(word: string): WordEntry {

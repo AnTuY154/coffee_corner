@@ -42,12 +42,15 @@ import {
   stageForMeals,
   todayBangkok,
   blankOut,
+  emptyFormatStats,
+  gradeSentence,
+  gradeWordAnswer,
   type EggItem,
   type GameState,
   type PetState,
   type Question,
 } from "./game/state";
-import { englishVoices, speakSentence, speakWord } from "./game/pronunciation";
+import { englishVoices, prefetchAudio, previewVoice, speakSentence, speakWord } from "./game/pronunciation";
 import {
   STORAGE_KEY,
   clearLocalGameData,
@@ -132,22 +135,9 @@ export function App() {
     setStorageError((prev) => (prev === message ? prev : message));
   }, [game, storageBlocked]);
 
-  const trigger = useCallback((type: ArenaEffect) => {
-    setEffect({ type, nonce: Date.now() + Math.random() });
-  }, []);
-
-  const mainRef = useRef<HTMLElement | null>(null);
-  useEffect(() => {
-    mainRef.current?.scrollTo({ top: 0 });
-  }, [game.session.phase, game.session.index, game.session.relearnIndex, view]);
-
-  const update = useCallback((fn: (g: GameState) => GameState) => {
-    setGame((g) => fn(g));
-  }, []);
-
-  // Day rollover while the PWA stays alive: on phones the app is usually
+  // Day rollover while the app stays alive: on phones the app is usually
   // resumed, not reloaded, so loadGameState's ensureToday never reruns.
-  // Check the Bangkok date whenever the app comes back to the foreground
+  // Check the Bangkok date whenever the app returns to the foreground
   // (and once a minute while open, for crossing midnight) and roll the
   // session, hunger and >4-day rule over to the new day in place.
   const todayRef = useRef(today);
@@ -174,6 +164,19 @@ export function App() {
       window.removeEventListener("pageshow", checkDay);
       window.clearInterval(timer);
     };
+  }, []);
+
+  const trigger = useCallback((type: ArenaEffect) => {
+    setEffect({ type, nonce: Date.now() + Math.random() });
+  }, []);
+
+  const mainRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0 });
+  }, [game.session.phase, game.session.index, game.session.relearnIndex, view]);
+
+  const update = useCallback((fn: (g: GameState) => GameState) => {
+    setGame((g) => fn(g));
   }, []);
 
   // Import a backup: replace progress and persist it locally right away.
@@ -232,6 +235,17 @@ export function App() {
   useEffect(() => {
     prefetchDay(session.newDay ?? game.nextDay);
   }, [session.newDay, game.nextDay]);
+  // Warm human-recording audio for today's ~30 words (review + new) so
+  // playback is instant and rarely falls back to the device voice.
+  // prefetchAudio itself skips data-saver / 2G connections.
+  useEffect(() => {
+    const words = [
+      ...session.reviewWords,
+      ...(session.newDay !== null ? wordsOfDayNames(session.newDay) : []),
+    ];
+    if (words.length > 0) prefetchAudio(words);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.date]);
   const inBattle = session.phase !== "home" && session.phase !== "complete";
   const currentMonster =
     session.phase === "newIntro" || session.phase === "newBattle"
@@ -248,8 +262,8 @@ export function App() {
   const isBossMonster =
     currentMonster !== null &&
     (session.phase === "newIntro" || session.phase === "newBattle" || session.phase === "review") &&
-    session.index === session.queue.length - 1 &&
-    session.queue.length > 1;
+    session.queue.length > 1 &&
+    session.index === (session.bossIndex >= 0 ? session.bossIndex : session.queue.length - 1);
 
   return (
     <div className="mx-auto flex h-dvh w-full max-w-xl flex-col bg-[var(--bg)] text-[var(--text)]">
@@ -572,7 +586,15 @@ function SpeakButton({ entry, game, big = false }: { entry: WordEntry; game: Gam
         onClick={async () => {
           setBusy(true);
           const result = await speakWord(entry.word, game.settings);
-          setSource(result === "recorded" ? "Bản ghi từ điển" : result === "voice" ? "Giọng máy" : "Không phát được");
+          setSource(
+            result.kind === "recorded"
+              ? result.source === "wiktionary"
+                ? "Bản ghi người thật · Wiktionary"
+                : "Bản ghi người thật · từ điển"
+              : result.kind === "voice"
+                ? "Giọng máy (từ này chưa có bản ghi)"
+                : "Không phát được",
+          );
           setBusy(false);
         }}
         className={`inline-flex items-center gap-2 rounded-full bg-[var(--accent)] font-bold text-[var(--on-accent)] shadow ${
@@ -677,7 +699,7 @@ function HomePanel({
   const startReview = () =>
     update((g) => ({
       ...g,
-      session: { ...g.session, phase: "review", queue: g.session.reviewWords, index: 0, hearts: 5, missed: [], sessionXp: 0, attempt: 0, battleId: Date.now(), lastDropRollKey: null },
+      session: { ...g.session, phase: "review", queue: g.session.reviewWords, index: 0, hearts: 5, missed: [], sessionXp: 0, attempt: 0, battleId: Date.now(), lastDropRollKey: null, formatStats: emptyFormatStats(), requeued: [], bossIndex: g.session.reviewWords.length - 1 },
     }));
   const startNew = () =>
     update((g) => ({
@@ -693,8 +715,22 @@ function HomePanel({
         attempt: 0,
         battleId: Date.now(),
         lastDropRollKey: null,
+        formatStats: emptyFormatStats(),
+        requeued: [],
+        bossIndex: (g.session.newDay !== null ? wordsOfDayNames(g.session.newDay).length : 0) - 1,
       },
     }));
+
+  // Overall trắc nghiệm vs tự luận accuracy across all words.
+  const formatTotals = Object.values(game.stats).reduce(
+    (acc, st) => ({
+      mcSeen: acc.mcSeen + st.mcSeen,
+      mcCorrect: acc.mcCorrect + st.mcCorrect,
+      freeSeen: acc.freeSeen + st.freeSeen,
+      freeCorrect: acc.freeCorrect + st.freeCorrect,
+    }),
+    { mcSeen: 0, mcCorrect: 0, freeSeen: 0, freeCorrect: 0 },
+  );
 
   return (
     <div className="space-y-4">
@@ -816,6 +852,38 @@ function HomePanel({
         )}
       </section>
 
+      {(formatTotals.mcSeen > 0 || formatTotals.freeSeen > 0) && (
+        <section className="glass-panel rounded-3xl p-4" aria-label="Độ chính xác theo dạng bài">
+          <h3 className="font-[family-name:var(--font-display)] text-lg font-extrabold">Trắc nghiệm & tự luận</h3>
+          <div className="mt-2 grid grid-cols-2 gap-2.5 text-center">
+            <div className="rounded-2xl bg-[var(--surface-2)] px-3 py-3">
+              <p className="text-xs font-extrabold tracking-wide text-[var(--dim)]">TRẮC NGHIỆM</p>
+              <p className="mt-0.5 font-[family-name:var(--font-display)] text-xl font-extrabold">
+                {formatTotals.mcCorrect}/{formatTotals.mcSeen} đúng
+              </p>
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {formatTotals.mcSeen > 0 ? `${Math.round((formatTotals.mcCorrect / formatTotals.mcSeen) * 100)}% chính xác` : "Chưa làm câu nào"}
+              </p>
+            </div>
+            <div className="rounded-2xl bg-[var(--surface-2)] px-3 py-3">
+              <p className="text-xs font-extrabold tracking-wide text-[var(--dim)]">TỰ LUẬN</p>
+              <p className="mt-0.5 font-[family-name:var(--font-display)] text-xl font-extrabold">
+                {formatTotals.freeCorrect}/{formatTotals.freeSeen} đúng
+              </p>
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {formatTotals.freeSeen > 0 ? `${Math.round((formatTotals.freeCorrect / formatTotals.freeSeen) * 100)}% chính xác` : "Chưa làm câu nào"}
+              </p>
+            </div>
+          </div>
+          {(session.formatStats.mc.seen > 0 || session.formatStats.free.seen > 0) && (
+            <p className="mt-2 text-center text-sm font-semibold text-[var(--dim)]">
+              Buổi gần nhất: trắc nghiệm {session.formatStats.mc.correct}/{session.formatStats.mc.seen} · tự luận{" "}
+              {session.formatStats.free.correct}/{session.formatStats.free.seen}
+            </p>
+          )}
+        </section>
+      )}
+
       {game.pendingMeal && (
         <button
           type="button"
@@ -839,7 +907,7 @@ function HomePanel({
               <p className="text-sm text-[var(--dim)]">
                 {session.reviewWords.length === 0
                   ? "Ngày đầu chưa có từ cũ để ôn — vào thẳng phần từ mới nhé."
-                  : `${session.reviewWords.length} quái từ cũ (10 từ buổi trước + ${Math.max(session.reviewWords.length - 10, 0)} từ ngẫu nhiên, ưu tiên từ hay sai). Sai 1 câu mất 1 tim, có 5 tim.`}
+                  : `${session.reviewWords.length} quái từ cũ (10 từ buổi trước + ${Math.max(session.reviewWords.length - 10, 0)} từ ngẫu nhiên, ưu tiên từ hay sai), trộn trắc nghiệm và tự luận khoảng 50/50 — từ hay sai sẽ gặp tự luận nhiều hơn, Boss cuối luôn tự luận. Sai 1 câu mất 1 tim, có 5 tim.`}
               </p>
             </div>
             {session.reviewDone && session.reviewWords.length > 0 && (
@@ -860,7 +928,7 @@ function HomePanel({
               <p className="text-sm text-[var(--dim)]">
                 {session.newDay === null
                   ? `Anh đã chinh phục hết ${TOTAL_WORDS.toLocaleString("vi-VN")} từ rồi! Ôn luyện mỗi ngày để giữ pet khỏe và nhớ lâu.`
-                  : `7 từ chung + 3 từ IT: ${newWords.join(", ")}. Giới thiệu từng quái rồi mới chiến đấu.`}
+                  : `7 từ chung + 3 từ IT: ${newWords.join(", ")}. Giới thiệu từng quái rồi chiến đấu luân phiên trắc nghiệm / tự luận (dịch, nghe viết, điền từ, đặt câu); Boss cuối là tự luận đặt câu, thưởng XP cao hơn.`}
               </p>
             </div>
             {session.newDone && session.newDay !== null && (
@@ -955,7 +1023,24 @@ function feedPet(
   }
 }
 
-// ---------- battle ----------
+// ---------- battle: trắc nghiệm + tự luận luân phiên ----------
+type BattleFeedback =
+  | { kind: "correct"; xp: number; note: string | null }
+  | { kind: "near"; xp: number }
+  | { kind: "wrong"; problems: string[] };
+
+const QUESTION_LABELS: Record<Question["type"], string> = {
+  meaning: "Chọn nghĩa đúng",
+  reverse: "Chọn từ tiếng Anh",
+  fill: "Điền vào câu (chọn đáp án)",
+  collocation: "Hoàn thành cụm từ (chọn đáp án)",
+  listenChoose: "Nghe rồi chọn từ",
+  translate: "Dịch Việt → Anh (gõ từ)",
+  listenWrite: "Nghe → viết lại từ",
+  fillWrite: "Điền từ vào câu (gõ từ)",
+  sentence: "Đặt câu của Anh",
+};
+
 function BattlePanel({
   game,
   today,
@@ -982,22 +1067,34 @@ function BattlePanel({
     return inPool.length >= 8 ? inPool : cached;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.queue.join(",")]);
+  const bossAt = session.bossIndex >= 0 ? session.bossIndex : session.queue.length - 1;
+  const isBoss = session.queue.length > 1 && session.index === bossAt;
   const question: Question = useMemo(
-    () => makeQuestion(entry, questionTypeFor(kind, session.index, session.attempt), pool),
-    [entry, kind, session.index, session.attempt, pool],
+    () =>
+      makeQuestion(
+        entry,
+        questionTypeFor(kind, session.index, session.attempt, session.queue.length, game.stats[word], bossAt),
+        pool,
+        isBoss,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [entry, kind, session.index, session.attempt, pool, isBoss],
   );
 
-  const [feedback, setFeedback] = useState<"correct" | "wrong" | null>(null);
+  const [feedback, setFeedback] = useState<BattleFeedback | null>(null);
   const [chosen, setChosen] = useState<string>("");
   const [typed, setTyped] = useState("");
   const [hintLevel, setHintLevel] = useState(0);
   const [eliminated, setEliminated] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
 
-  // Listen questions: speak once when shown.
+  // Listening questions (choose or write): speak once when shown.
   const spokenRef = useRef(false);
   useEffect(() => {
-    if (question.type === "listen" && !spokenRef.current) {
+    if (
+      (question.type === "listenChoose" || question.type === "listenWrite") &&
+      !spokenRef.current
+    ) {
       spokenRef.current = true;
       const t = setTimeout(() => void speakWord(entry.word, game.settings), 350);
       return () => clearTimeout(t);
@@ -1007,16 +1104,35 @@ function BattlePanel({
 
   const recordStat = (correct: boolean) =>
     update((g) => {
-      const prev = g.stats[word] ?? { seen: 0, correct: 0, wrong: 0, lastSeen: null };
+      const prev = g.stats[word] ?? {
+        seen: 0, correct: 0, wrong: 0, lastSeen: null,
+        mcSeen: 0, mcCorrect: 0, freeSeen: 0, freeCorrect: 0, hints: 0,
+      };
+      const format = question.format;
       return {
         ...g,
         stats: {
           ...g.stats,
           [word]: {
+            ...prev,
             seen: prev.seen + 1,
             correct: prev.correct + (correct ? 1 : 0),
             wrong: prev.wrong + (correct ? 0 : 1),
             lastSeen: today,
+            mcSeen: prev.mcSeen + (format === "mc" ? 1 : 0),
+            mcCorrect: prev.mcCorrect + (format === "mc" && correct ? 1 : 0),
+            freeSeen: prev.freeSeen + (format === "free" ? 1 : 0),
+            freeCorrect: prev.freeCorrect + (format === "free" && correct ? 1 : 0),
+          },
+        },
+        session: {
+          ...g.session,
+          formatStats: {
+            ...g.session.formatStats,
+            [format]: {
+              seen: g.session.formatStats[format].seen + 1,
+              correct: g.session.formatStats[format].correct + (correct ? 1 : 0),
+            },
           },
         },
       };
@@ -1041,7 +1157,7 @@ function BattlePanel({
         session: { ...s, reviewDone, phase: s.newDone ? "complete" : "home", sessionXp: 0 },
       };
     }
-    const newWords = s.queue;
+    const newWords = Array.from(new Set(s.queue));
     const learned = Array.from(new Set([...g.learned, ...newWords]));
     return {
       ...g,
@@ -1070,15 +1186,30 @@ function BattlePanel({
 
   const answer = (value: string) => {
     if (feedback || busy) return;
-    const correct = value.trim().toLowerCase() === question.answer.trim().toLowerCase();
+    // Grade by format: MC exact; typed word with typo tolerance;
+    // sentence by transparent rules (see gradeSentence).
+    let grade: "correct" | "near" | "wrong";
+    let problems: string[] = [];
+    let note: string | null = null;
+    if (question.format === "mc") {
+      grade = value === question.answer ? "correct" : "wrong";
+    } else if (question.type === "sentence") {
+      const result = gradeSentence(value, entry);
+      grade = result.ok ? "correct" : "wrong";
+      problems = result.problems;
+      note = result.notes.length > 0 ? result.notes.join(" ") : null;
+    } else {
+      grade = gradeWordAnswer(value, entry);
+    }
+    const correct = grade !== "wrong"; // "gần đúng" (1 typo) costs no heart
+    const xp = grade === "correct" ? question.xp : grade === "near" ? Math.ceil(question.xp / 2) : 0;
     setChosen(value);
     recordStat(correct);
     if (correct) {
-      setFeedback("correct");
+      setFeedback(grade === "near" ? { kind: "near", xp } : { kind: "correct", xp, note });
       setBusy(true);
       // Monster defeated: roll the egg drop now and persist it in the same
       // state update, so a reload can neither lose nor reroll the egg.
-      const isBoss = session.index === session.queue.length - 1 && session.queue.length > 1;
       const rollKey = `${session.battleId}:${kind}:${session.index}:${word}`;
       const alreadyRolled = session.lastDropRollKey === rollKey;
       const drop = alreadyRolled
@@ -1090,7 +1221,7 @@ function BattlePanel({
         pityCounter: drop.pityCounter,
         session: {
           ...g.session,
-          sessionXp: g.session.sessionXp + 10,
+          sessionXp: g.session.sessionXp + xp,
           lastDropRollKey: rollKey,
         },
       }));
@@ -1100,18 +1231,29 @@ function BattlePanel({
         const egg = drop.egg;
         setTimeout(() => onEggDrop(egg), 800);
       }
-      setTimeout(() => advanceAfterCorrect(), drop.egg ? 1500 : 1050);
+      // Sentence answers get a longer look at the feedback/model example.
+      const delay = question.type === "sentence" ? 2600 : drop.egg ? 1500 : 1150;
+      setTimeout(() => advanceAfterCorrect(), delay);
     } else {
-      setFeedback("wrong");
+      setFeedback({ kind: "wrong", problems });
       trigger("petHit");
-      update((g) => ({
-        ...g,
-        session: {
-          ...g.session,
-          hearts: Math.max(g.session.hearts - 1, 0),
-          missed: g.session.missed.includes(word) ? g.session.missed : [...g.session.missed, word],
-        },
-      }));
+      update((g) => {
+        const s = g.session;
+        // Review: a missed word re-queues at the back once, so Anh meets
+        // it again later in this same session (Boss position is fixed).
+        const requeue =
+          kind === "review" && !s.requeued.includes(word) && s.hearts > 1;
+        return {
+          ...g,
+          session: {
+            ...s,
+            hearts: Math.max(s.hearts - 1, 0),
+            missed: s.missed.includes(word) ? s.missed : [...s.missed, word],
+            queue: requeue ? [...s.queue, word] : s.queue,
+            requeued: requeue ? [...s.requeued, word] : s.requeued,
+          },
+        };
+      });
     }
   };
 
@@ -1126,7 +1268,7 @@ function BattlePanel({
         if (nextIndex >= s.queue.length) return finishPart(g);
         return { ...g, session: { ...s, index: nextIndex, attempt: 0 } };
       }
-      // New monster stays until defeated: retry with a different question type.
+      // New monster stays until defeated: retry, same format, new type.
       return { ...g, session: { ...s, attempt: s.attempt + 1 } };
     });
   };
@@ -1136,10 +1278,16 @@ function BattlePanel({
     const level = hintLevel + 1;
     setHintLevel(level);
     const cost = HINT_COSTS[level - 1] ?? 0;
-    update((g) => ({
-      ...g,
-      session: { ...g.session, sessionXp: Math.max(g.session.sessionXp - cost, 0) },
-    }));
+    update((g) => {
+      const prev = g.stats[word];
+      return {
+        ...g,
+        stats: prev
+          ? { ...g.stats, [word]: { ...prev, hints: prev.hints + 1 } }
+          : g.stats,
+        session: { ...g.session, sessionXp: Math.max(g.session.sessionXp - cost, 0) },
+      };
+    });
     if (level === 3 && question.options.length > 0) {
       const wrongOptions = question.options.filter((o) => o !== question.answer);
       setEliminated(wrongOptions.slice(0, 2));
@@ -1147,30 +1295,92 @@ function BattlePanel({
   };
 
   const total = session.queue.length;
+  const letters = entry.word.replace(/[^a-z]/gi, "");
   const hintText =
     hintLevel === 0
       ? null
       : hintLevel === 1
-        ? `Ngữ cảnh: “${entry.example}” (${entry.exampleVi})`
+        ? question.type === "sentence"
+          ? `Nghĩa: ${entry.meaning}. Cụm hay đi kèm: ${entry.collocation}.`
+          : `Ngữ cảnh: “${entry.example}” (${entry.exampleVi})`
         : hintLevel === 2
           ? question.type === "meaning"
             ? `Cụm hay đi kèm: ${entry.collocation} · ${entry.pos}`
-            : `Bắt đầu bằng chữ “${entry.word[0]?.toUpperCase()}”, có ${entry.word.length} chữ cái · ${entry.ipa}`
+            : `Bắt đầu bằng chữ “${entry.word[0]?.toUpperCase()}”, có ${letters.length} chữ cái · ${entry.ipa} · ${entry.pos}`
           : question.options.length > 0
             ? "Đã loại bỏ 2 đáp án sai cho Anh."
-            : `Nghĩa là: ${entry.meaning}`;
+            : question.type === "sentence"
+              ? `Câu mẫu để tham khảo cấu trúc: “${entry.example}” — Anh viết câu khác nhé.`
+              : `Gần hết rồi: ${entry.word.slice(0, Math.ceil(entry.word.length / 2))}… · nghĩa là ${entry.meaning}`;
+
+  const freeInput = question.format === "free" && (
+    <form
+      className="mt-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (typed.trim()) answer(typed);
+      }}
+    >
+      {question.type === "sentence" ? (
+        <textarea
+          aria-label={`Viết câu tiếng Anh của Anh dùng từ ${entry.word}`}
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+          disabled={!!feedback}
+          autoCapitalize="sentences"
+          autoCorrect="off"
+          spellCheck={false}
+          rows={3}
+          placeholder={`Ví dụ cấu trúc: I use “${entry.word}” every day because…`}
+          className="w-full rounded-2xl border-2 border-[var(--border)] bg-[var(--surface-2)] px-4 py-3 text-lg font-semibold outline-none focus:border-[var(--accent)]"
+        />
+      ) : (
+        <input
+          aria-label="Gõ đáp án tự luận"
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+          disabled={!!feedback}
+          autoCapitalize="none"
+          autoCorrect="off"
+          autoComplete="off"
+          spellCheck={false}
+          enterKeyHint="go"
+          placeholder="Gõ từ tiếng Anh…"
+          className="w-full rounded-2xl border-2 border-[var(--border)] bg-[var(--surface-2)] px-4 py-3.5 text-xl font-bold outline-none focus:border-[var(--accent)]"
+        />
+      )}
+      <div className="mt-2.5 flex items-center gap-3">
+        {question.type === "sentence" && (
+          <span className="text-sm font-semibold text-[var(--dim)]">
+            {typed.trim() ? typed.trim().split(/\s+/).length : 0}/5 từ tối thiểu
+          </span>
+        )}
+        <button
+          type="submit"
+          disabled={!!feedback || !typed.trim()}
+          className="ml-auto shrink-0 rounded-2xl bg-[var(--accent)] px-6 py-3 font-[family-name:var(--font-display)] text-lg font-extrabold text-[var(--on-accent)] disabled:opacity-40"
+        >
+          Đánh!
+        </button>
+      </div>
+    </form>
+  );
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between text-sm font-bold">
-        <span>
+      <div className="flex items-center justify-between gap-2 text-sm font-bold">
+        <span className="whitespace-nowrap">
           {kind === "review" ? "Ôn luyện" : "Quái từ mới"} · {session.index + 1}/{total}
+        </span>
+        <span className="text-center text-xs font-semibold whitespace-nowrap text-[var(--dim)]">
+          TN {session.formatStats.mc.correct}/{session.formatStats.mc.seen} · TL{" "}
+          {session.formatStats.free.correct}/{session.formatStats.free.seen}
         </span>
         <button
           type="button"
           aria-label="Thoát trận đấu về trang chủ"
           onClick={() => update((g) => ({ ...g, session: { ...g.session, phase: "home" } }))}
-          className="rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold shadow-sm"
+          className="shrink-0 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold whitespace-nowrap shadow-sm"
         >
           Thoát
         </button>
@@ -1178,67 +1388,109 @@ function BattlePanel({
       <ProgressBar value={session.index} max={total} label="Tiến độ trận đấu" />
 
       <section className="pop-in glass-panel rounded-3xl p-5" aria-label="Câu hỏi">
-        {question.type === "meaning" && (
-          <>
-            <p className="text-sm font-semibold text-[var(--dim)]">Quái này nghĩa là gì?</p>
-            <div className="mt-1 flex flex-wrap items-center gap-3">
-              <h2 className="font-[family-name:var(--font-display)] text-4xl font-extrabold">{entry.word}</h2>
-              <span className="text-[var(--dim)]">{entry.ipa}</span>
-              <SpeakButton entry={entry} game={game} />
-            </div>
-          </>
-        )}
-        {question.type === "reverse" && (
-          <>
-            <p className="text-sm font-semibold text-[var(--dim)]">Từ tiếng Anh nào có nghĩa là:</p>
-            <h2 className="mt-1 font-[family-name:var(--font-display)] text-3xl font-extrabold">{entry.meaning}</h2>
-          </>
-        )}
-        {question.type === "fill" && (
-          <>
-            <p className="text-sm font-semibold text-[var(--dim)]">Điền từ còn thiếu vào câu:</p>
-            <h2 className="mt-1 text-xl leading-relaxed font-bold">{blankOut(entry.example, entry.word)}</h2>
-            <p className="mt-1 text-sm text-[var(--dim)]">{entry.exampleVi}</p>
-          </>
-        )}
-        {question.type === "collocation" && (
-          <>
-            <p className="text-sm font-semibold text-[var(--dim)]">Hoàn thành cụm từ hay đi kèm:</p>
-            <h2 className="mt-1 font-[family-name:var(--font-display)] text-2xl font-extrabold">
-              {blankOut(entry.collocation, entry.word)}
-            </h2>
-            <p className="mt-1 text-sm text-[var(--dim)]">Nghĩa của từ cần điền: {entry.meaning}</p>
-          </>
-        )}
-        {question.type === "listen" && (
-          <>
-            <p className="text-sm font-semibold text-[var(--dim)]">Nghe rồi gõ lại từ Anh nghe được:</p>
-            <div className="mt-2">
-              <SpeakButton entry={entry} game={game} big />
-            </div>
-            <form
-              className="mt-3 flex gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (typed.trim()) answer(typed);
-              }}
-            >
-              <input
-                aria-label="Gõ từ bạn nghe được"
-                value={typed}
-                onChange={(e) => setTyped(e.target.value)}
-                disabled={!!feedback}
-                autoCapitalize="none"
-                autoCorrect="off"
-                placeholder="Gõ từ tiếng Anh…"
-                className="min-w-0 flex-1 rounded-2xl border-2 border-[var(--border)] bg-[var(--surface-2)] px-4 py-3 text-lg font-bold outline-none focus:border-[var(--accent)]"
-              />
-              <button type="submit" disabled={!!feedback || !typed.trim()} className="shrink-0 rounded-2xl bg-[var(--accent)] px-5 font-[family-name:var(--font-display)] text-lg font-extrabold text-[var(--on-accent)] disabled:opacity-40">
-                Đánh!
-              </button>
-            </form>
-          </>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`rounded-full px-3 py-1 text-xs font-extrabold text-white ${
+              question.format === "mc" ? "bg-[var(--accent)]" : "bg-[var(--coral)]"
+            }`}
+          >
+            {question.format === "mc" ? "Trắc nghiệm" : "Tự luận"}
+          </span>
+          <span className="rounded-full bg-[var(--surface-2)] px-3 py-1 text-xs font-bold">
+            {QUESTION_LABELS[question.type]}
+          </span>
+          {isBoss && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--amber)] px-3 py-1 text-xs font-extrabold text-[#4a2c00]">
+              <CrownIcon /> Boss · +{question.xp} XP
+            </span>
+          )}
+          {!isBoss && (
+            <span className="ml-auto text-xs font-bold text-[var(--dim)]">+{question.xp} XP</span>
+          )}
+        </div>
+
+        <div className="mt-3">
+          {question.type === "meaning" && (
+            <>
+              <p className="text-sm font-semibold text-[var(--dim)]">Quái này nghĩa là gì?</p>
+              <div className="mt-1 flex flex-wrap items-center gap-3">
+                <h2 className="font-[family-name:var(--font-display)] text-4xl font-extrabold">{entry.word}</h2>
+                <span className="text-[var(--dim)]">{entry.ipa}</span>
+                <SpeakButton entry={entry} game={game} />
+              </div>
+            </>
+          )}
+          {question.type === "reverse" && (
+            <>
+              <p className="text-sm font-semibold text-[var(--dim)]">Từ tiếng Anh nào có nghĩa là:</p>
+              <h2 className="mt-1 font-[family-name:var(--font-display)] text-3xl font-extrabold">{entry.meaning}</h2>
+            </>
+          )}
+          {(question.type === "fill" || question.type === "fillWrite") && (
+            <>
+              <p className="text-sm font-semibold text-[var(--dim)]">
+                {question.type === "fill" ? "Chọn từ còn thiếu trong câu:" : "Gõ từ còn thiếu vào câu:"}
+              </p>
+              <h2 className="mt-1 text-xl leading-relaxed font-bold">{blankOut(entry.example, entry.word)}</h2>
+              <p className="mt-1 text-sm text-[var(--dim)]">{entry.exampleVi}</p>
+            </>
+          )}
+          {question.type === "collocation" && (
+            <>
+              <p className="text-sm font-semibold text-[var(--dim)]">Hoàn thành cụm từ hay đi kèm:</p>
+              <h2 className="mt-1 font-[family-name:var(--font-display)] text-2xl font-extrabold">
+                {blankOut(entry.collocation, entry.word)}
+              </h2>
+              <p className="mt-1 text-sm text-[var(--dim)]">Nghĩa của từ cần điền: {entry.meaning}</p>
+            </>
+          )}
+          {question.type === "listenChoose" && (
+            <>
+              <p className="text-sm font-semibold text-[var(--dim)]">Nghe rồi chọn đúng từ Anh nghe được:</p>
+              <div className="mt-2">
+                <SpeakButton entry={entry} game={game} big />
+              </div>
+            </>
+          )}
+          {question.type === "translate" && (
+            <>
+              <p className="text-sm font-semibold text-[var(--dim)]">Dịch sang tiếng Anh — gõ từ có nghĩa là:</p>
+              <h2 className="mt-1 font-[family-name:var(--font-display)] text-3xl font-extrabold">{entry.meaning}</h2>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                {entry.pos} · {entry.level} · {entry.category === "it" ? "IT/công việc" : "Từ chung"}
+              </p>
+            </>
+          )}
+          {question.type === "listenWrite" && (
+            <>
+              <p className="text-sm font-semibold text-[var(--dim)]">Nghe rồi gõ lại từ Anh nghe được:</p>
+              <div className="mt-2">
+                <SpeakButton entry={entry} game={game} big />
+              </div>
+            </>
+          )}
+          {question.type === "sentence" && (
+            <>
+              <p className="text-sm font-semibold text-[var(--dim)]">
+                Đặt một câu tiếng Anh của riêng Anh dùng từ này (ít nhất 5 từ):
+              </p>
+              <div className="mt-1 flex flex-wrap items-center gap-3">
+                <h2 className="font-[family-name:var(--font-display)] text-4xl font-extrabold">{entry.word}</h2>
+                <span className="text-[var(--dim)]">{entry.ipa}</span>
+                <SpeakButton entry={entry} game={game} />
+              </div>
+              <p className="mt-1 text-[15px] font-semibold text-[var(--accent)]">
+                {entry.meaning} · {entry.pos}
+              </p>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                Game kiểm tra: câu có chứa “{entry.word}”, đủ dài và không chép câu mẫu. Ngữ pháp Anh tự
+                soát thêm nhé — game không chấm ngữ pháp như giáo viên được.
+              </p>
+            </>
+          )}
+        </div>
+
+        {freeInput}
 
         {question.options.length > 0 && (
           <div className="mt-4 grid gap-2.5" role="group" aria-label="Các đáp án">
@@ -1287,19 +1539,44 @@ function BattlePanel({
           </div>
         )}
 
-        {feedback === "correct" && (
-          <p role="status" className="pop-in mt-4 rounded-2xl bg-[var(--mint)] px-4 py-3 text-center font-[family-name:var(--font-display)] text-lg font-extrabold text-white">
-            Chính xác! {mainPet(game).name} hạ gục quái “{entry.word}” (+10 XP)
-          </p>
+        {feedback?.kind === "correct" && (
+          <div role="status" className="pop-in mt-4 rounded-2xl bg-[var(--mint)] px-4 py-3 text-center text-white">
+            <p className="font-[family-name:var(--font-display)] text-lg font-extrabold">
+              Chính xác! {mainPet(game).name} hạ gục quái “{entry.word}” (+{feedback.xp} XP)
+            </p>
+            {question.type === "sentence" && (
+              <p className="mt-1 text-sm font-semibold">
+                Câu mẫu để so sánh: “{entry.example}” ({entry.exampleVi})
+              </p>
+            )}
+            {feedback.note && <p className="mt-1 text-sm font-semibold">{feedback.note}</p>}
+          </div>
         )}
-        {feedback === "wrong" && (
+        {feedback?.kind === "near" && (
+          <div role="status" className="pop-in mt-4 rounded-2xl bg-[var(--amber)] px-4 py-3 text-center text-[#4a2c00]">
+            <p className="font-[family-name:var(--font-display)] text-lg font-extrabold">
+              Gần đúng! Anh gõ “{chosen}” — chính tả đúng là “{entry.word}” (+{feedback.xp} XP, không mất tim)
+            </p>
+            <p className="mt-0.5 text-sm font-semibold">{entry.ipa} — {entry.meaning}</p>
+          </div>
+        )}
+        {feedback?.kind === "wrong" && (
           <div className="pop-in mt-4 rounded-2xl bg-[var(--surface-2)] p-4">
             <p role="status" className="font-[family-name:var(--font-display)] text-lg font-extrabold text-[var(--coral)]">
               Sai rồi, mất 1 tim! {session.hearts > 0 ? `Còn ${session.hearts} tim.` : "Hết tim!"}
             </p>
+            {feedback.problems.map((problem) => (
+              <p key={problem} className="mt-1 text-[15px] font-semibold">{problem}</p>
+            ))}
             <p className="mt-1.5 text-[15px]">
-              <span className="font-extrabold">{entry.word}</span> {entry.ipa} — {entry.meaning}.{" "}
+              Đáp án đúng: <span className="font-extrabold">{entry.word}</span> {entry.ipa} — {entry.meaning}.{" "}
               <span className="text-[var(--dim)]">{entry.mnemonic}</span>
+            </p>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              Ví dụ: “{entry.example}” ({entry.exampleVi})
+              {kind === "review" && session.hearts > 0
+                ? " Từ này sẽ quay lại ở cuối buổi ôn để Anh gặp lại."
+                : ""}
             </p>
             <div className="mt-2.5 flex items-center gap-3">
               <SpeakButton entry={entry} game={game} />
@@ -1316,7 +1593,7 @@ function BattlePanel({
       </section>
       {kind === "new" && (
         <p className="text-center text-xs text-[var(--dim)]">
-          Quái từ mới phải bị hạ gục mới qua được — sai thì mất tim và đánh lại với dạng câu hỏi khác.
+          Quái từ mới phải bị hạ gục mới qua được — sai thì mất tim và đánh lại cùng dạng bài, khác kiểu câu hỏi.
         </p>
       )}
     </div>
@@ -1344,13 +1621,17 @@ function IntroPanel({
     <div className="space-y-3">
       <div className="flex items-center justify-between text-sm font-bold">
         <span className="inline-flex items-center gap-1.5">
-          {session.index === session.queue.length - 1 && session.queue.length > 1 ? (
+          {session.queue.length > 1 &&
+          session.index === (session.bossIndex >= 0 ? session.bossIndex : session.queue.length - 1) ? (
             <>
               <span className="text-[var(--amber)]"><CrownIcon /></span>
-              Boss cuối của hôm nay xuất hiện!
+              Boss cuối của hôm nay xuất hiện — tự luận đặt câu!
             </>
           ) : (
-            <>Quái mới {session.index + 1}/{session.queue.length} xuất hiện!</>
+            <>
+              Quái mới {session.index + 1}/{session.queue.length} xuất hiện ·{" "}
+              {session.index % 2 === 1 ? "tự luận" : "trắc nghiệm"}
+            </>
           )}
         </span>
         <span className="inline-flex gap-0.5" aria-label={`Máu pet: ${session.hearts} trên 5`}>
@@ -1387,20 +1668,32 @@ function DefeatPanel({ game, update }: { game: GameState; update: (fn: (g: GameS
   const session = game.session;
   const kind = session.phase === "reviewDefeat" ? "review" : "new";
   const restart = () =>
-    update((g) => ({
-      ...g,
-      session: {
-        ...g.session,
-        phase: kind === "review" ? "review" : "newIntro",
-        index: 0,
-        hearts: 5,
-        missed: [],
-        sessionXp: 0,
-        attempt: 0,
-        battleId: Date.now(),
-        lastDropRollKey: null,
-      },
-    }));
+    update((g) => {
+      const queue =
+        kind === "review"
+          ? g.session.reviewWords
+          : g.session.newDay !== null
+            ? wordsOfDayNames(g.session.newDay)
+            : g.session.queue;
+      return {
+        ...g,
+        session: {
+          ...g.session,
+          phase: kind === "review" ? "review" : "newIntro",
+          queue,
+          index: 0,
+          hearts: 5,
+          missed: [],
+          sessionXp: 0,
+          attempt: 0,
+          battleId: Date.now(),
+          lastDropRollKey: null,
+          formatStats: emptyFormatStats(),
+          requeued: [],
+          bossIndex: queue.length - 1,
+        },
+      };
+    });
   return (
     <div className="space-y-3">
       <section className="pop-in rounded-3xl bg-[var(--surface)] p-5 text-center shadow">
@@ -1457,6 +1750,12 @@ function RelearnPanel({ game, update }: { game: GameState; update: (fn: (g: Game
             session: {
               ...g.session,
               phase: g.session.relearnReturn === "review" ? "review" : "newIntro",
+              queue:
+                g.session.relearnReturn === "review"
+                  ? g.session.reviewWords
+                  : g.session.newDay !== null
+                    ? wordsOfDayNames(g.session.newDay)
+                    : g.session.queue,
               index: 0,
               hearts: 5,
               missed: [],
@@ -1464,6 +1763,14 @@ function RelearnPanel({ game, update }: { game: GameState; update: (fn: (g: Game
               attempt: 0,
               battleId: Date.now(),
               lastDropRollKey: null,
+              formatStats: emptyFormatStats(),
+              requeued: [],
+              bossIndex:
+                (g.session.relearnReturn === "review"
+                  ? g.session.reviewWords.length
+                  : g.session.newDay !== null
+                    ? wordsOfDayNames(g.session.newDay).length
+                    : g.session.queue.length) - 1,
             },
           }))
         }
@@ -1490,6 +1797,12 @@ function RelearnPanel({ game, update }: { game: GameState; update: (fn: (g: Game
               ? {
                   ...g.session,
                   phase: g.session.relearnReturn === "review" ? "review" : "newIntro",
+                  queue:
+                    g.session.relearnReturn === "review"
+                      ? g.session.reviewWords
+                      : g.session.newDay !== null
+                        ? wordsOfDayNames(g.session.newDay)
+                        : g.session.queue,
                   index: 0,
                   hearts: 5,
                   missed: [],
@@ -1497,6 +1810,14 @@ function RelearnPanel({ game, update }: { game: GameState; update: (fn: (g: Game
                   attempt: 0,
                   battleId: Date.now(),
                   lastDropRollKey: null,
+                  formatStats: emptyFormatStats(),
+                  requeued: [],
+                  bossIndex:
+                    (g.session.relearnReturn === "review"
+                      ? g.session.reviewWords.length
+                      : g.session.newDay !== null
+                        ? wordsOfDayNames(g.session.newDay).length
+                        : g.session.queue.length) - 1,
                 }
               : { ...g.session, relearnIndex: g.session.relearnIndex + 1 },
           }))
@@ -1538,6 +1859,10 @@ function CompletePanel({
         </p>
         <p className="mt-3 font-[family-name:var(--font-display)] text-lg font-bold">
           Đã học {game.learned.length}/{TOTAL_WORDS.toLocaleString("vi-VN")} từ · {game.totalXp} XP
+        </p>
+        <p className="mt-1.5 text-sm font-semibold text-[var(--dim)]">
+          Buổi cuối — trắc nghiệm: {game.session.formatStats.mc.correct}/{game.session.formatStats.mc.seen} đúng
+          · tự luận: {game.session.formatStats.free.correct}/{game.session.formatStats.free.seen} đúng
         </p>
       </section>
       {game.pendingMeal ? (
@@ -2371,45 +2696,28 @@ function SettingsPanel({
       <section className="glass-panel rounded-3xl p-4" aria-label="Giọng đọc">
         <h3 className="font-[family-name:var(--font-display)] text-lg font-bold">Giọng đọc từ vựng</h3>
         <p className="mt-1 text-sm text-[var(--dim)]">
-          Ưu tiên bản ghi phát âm từ điển (giọng Mỹ). Chỉ khi từ không có bản ghi mới dùng giọng máy bên dưới.
+          Game ưu tiên <span className="font-bold text-[var(--text)]">bản ghi người thật</span> từ hai nguồn:
+          từ điển phát âm và Wiktionary/Wikimedia Commons (giọng Mỹ trước). Chỉ khi một từ không có bản ghi ở
+          cả hai nơi — thường là thuật ngữ IT mới như “flexbox” — game mới dùng giọng máy bên dưới, và nút Nghe
+          sẽ ghi rõ nguồn. Câu ví dụ dài không có bản ghi nên vẫn do giọng máy đọc.
         </p>
-        <label htmlFor="voice-picker" className="mt-3 block text-sm font-bold">
-          Giọng máy dự phòng
-        </label>
-        <select
-          id="voice-picker"
-          value={game.settings.voiceURI ?? ""}
-          onChange={(e) =>
-            update((g) => ({ ...g, settings: { ...g.settings, voiceURI: e.target.value || null } }))
-          }
-          className="mt-1 w-full rounded-2xl border-2 border-[var(--border)] bg-[var(--surface-2)] px-3.5 py-3 font-medium"
-        >
-          <option value="">Tự chọn giọng hay nhất</option>
-          {voices.map((v) => (
-            <option key={v.voiceURI} value={v.voiceURI}>
-              {v.name} ({v.lang})
-            </option>
-          ))}
-        </select>
-        {voices.length === 0 && (
-          <p className="mt-1.5 text-xs text-[var(--dim)]">Máy này chưa liệt kê giọng tiếng Anh nào; bản ghi từ điển vẫn dùng được.</p>
-        )}
-        <div className="mt-3 flex items-center gap-2">
-          <span className="text-sm font-bold">Tốc độ:</span>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <span className="text-sm font-bold whitespace-nowrap">Tốc độ:</span>
           {(
             [
               [0.75, "Chậm"],
-              [0.95, "Tự nhiên"],
+              [0.92, "Tự nhiên"],
+              [1.05, "Nhanh"],
             ] as Array<[number, string]>
           ).map(([rate, label]) => (
             <button
               key={label}
               type="button"
               aria-label={`Tốc độ đọc ${label}`}
-              aria-pressed={game.settings.rate === rate}
+              aria-pressed={Math.abs(game.settings.rate - rate) < 0.01}
               onClick={() => update((g) => ({ ...g, settings: { ...g.settings, rate } }))}
-              className={`rounded-full px-4 py-2 text-sm font-bold ${
-                game.settings.rate === rate
+              className={`rounded-full px-4 py-2 text-sm font-bold whitespace-nowrap ${
+                Math.abs(game.settings.rate - rate) < 0.01
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
                   : "bg-[var(--surface-2)]"
               }`}
@@ -2419,13 +2727,93 @@ function SettingsPanel({
           ))}
           <button
             type="button"
-            aria-label="Nghe thử giọng đọc với từ deploy"
+            aria-label="Nghe thử bản ghi người thật với từ deploy"
             onClick={() => void speakWord("deploy", game.settings)}
-            className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-4 py-2 text-sm font-bold"
+            className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-4 py-2 text-sm font-bold whitespace-nowrap"
           >
             <VolumeIcon /> Nghe thử “deploy”
           </button>
         </div>
+
+        <p className="mt-4 text-sm font-bold">Giọng máy dự phòng (khi từ chưa có bản ghi)</p>
+        <p className="mt-0.5 text-xs text-[var(--dim)]">
+          Đã xếp hạng sẵn: giọng Natural/Neural/Online và Google US English lên đầu, giọng robot bị đẩy xuống.
+          Bấm Nghe thử từng giọng rồi chọn giọng Anh ưng nhất.
+        </p>
+        <div className="mt-2 space-y-2" role="radiogroup" aria-label="Chọn giọng máy dự phòng">
+          <div
+            className={`flex items-center gap-2 rounded-2xl border-2 px-3.5 py-2.5 ${
+              game.settings.voiceURI === null
+                ? "border-[var(--accent)] bg-[var(--surface-2)]"
+                : "border-[var(--border)] bg-[var(--surface-2)]"
+            }`}
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={game.settings.voiceURI === null}
+              aria-label="Tự chọn giọng máy hay nhất"
+              onClick={() => update((g) => ({ ...g, settings: { ...g.settings, voiceURI: null } }))}
+              className="min-w-0 flex-1 text-left"
+            >
+              <span className="block truncate text-sm font-bold">Tự chọn giọng hay nhất (khuyên dùng)</span>
+              <span className="block text-xs text-[var(--dim)]">
+                {voices[0] ? `Hiện tại: ${voices[0].name} (${voices[0].lang})` : "Máy chưa liệt kê giọng tiếng Anh"}
+              </span>
+            </button>
+            {voices[0] && (
+              <button
+                type="button"
+                aria-label={`Nghe thử giọng ${voices[0].name}`}
+                onClick={() => previewVoice(voices[0]!.voiceURI, game.settings.rate)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--surface)] px-3.5 py-2 text-sm font-bold"
+              >
+                <VolumeIcon /> Nghe thử
+              </button>
+            )}
+          </div>
+          {voices.slice(0, 8).map((v) => (
+            <div
+              key={v.voiceURI}
+              className={`flex items-center gap-2 rounded-2xl border-2 px-3.5 py-2.5 ${
+                game.settings.voiceURI === v.voiceURI
+                  ? "border-[var(--accent)] bg-[var(--surface-2)]"
+                  : "border-[var(--border)] bg-[var(--surface-2)]"
+              }`}
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={game.settings.voiceURI === v.voiceURI}
+                aria-label={`Chọn giọng ${v.name}`}
+                onClick={() =>
+                  update((g) => ({ ...g, settings: { ...g.settings, voiceURI: v.voiceURI } }))
+                }
+                className="min-w-0 flex-1 text-left"
+              >
+                <span className="block truncate text-sm font-bold">{v.name}</span>
+                <span className="block text-xs text-[var(--dim)]">
+                  {v.lang}
+                  {v.localService ? " · trên máy" : " · trực tuyến"}
+                  {game.settings.voiceURI === v.voiceURI ? " · đang chọn" : ""}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label={`Nghe thử giọng ${v.name}`}
+                onClick={() => previewVoice(v.voiceURI, game.settings.rate)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--surface)] px-3.5 py-2 text-sm font-bold"
+              >
+                <VolumeIcon /> Nghe thử
+              </button>
+            </div>
+          ))}
+        </div>
+        {voices.length === 0 && (
+          <p className="mt-1.5 text-xs text-[var(--dim)]">
+            Máy này chưa liệt kê giọng tiếng Anh nào; bản ghi người thật vẫn dùng được bình thường.
+          </p>
+        )}
       </section>
 
       <section className="glass-panel rounded-3xl p-4" aria-label="Tên pet chính">

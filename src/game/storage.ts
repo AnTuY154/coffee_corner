@@ -7,6 +7,7 @@
 
 import { WORD_NAMES } from "./words";
 import {
+  emptyFormatStats,
   ensureToday,
   initialState,
   migrateState,
@@ -18,7 +19,12 @@ import {
 import { SPECIES } from "./species";
 
 export const STORAGE_KEY = "wordquest-pet:v1";
-export const AUDIO_STORAGE_KEY = "wordquest-pet:audio:v1";
+// v2: human recordings from Free Dictionary API + Wiktionary/Commons.
+// The v1 cache stored null for words the old single source missed
+// (deploy, server…), which forced the robotic device voice — those
+// nulls must not carry over, so the key changed.
+export const AUDIO_STORAGE_KEY = "wordquest-pet:audio:v2";
+export const AUDIO_V1_STORAGE_KEY = "wordquest-pet:audio:v1";
 // Keys used by the previous build (which also mirrored state to a server
 // DB). Read once for migration, then removed; never written again.
 export const LEGACY_STORAGE_KEY = "pet-vocab-game-state-v1";
@@ -139,6 +145,19 @@ function validateEgg(value: unknown): EggItem | null {
     droppedDate: value.droppedDate,
     source: value.source,
   };
+}
+
+function parseFormatStats(value: unknown): GameState["session"]["formatStats"] {
+  const empty = emptyFormatStats();
+  if (!isRecord(value)) return empty;
+  const count = (v: unknown) =>
+    isRecord(v)
+      ? {
+          seen: isNonNegInt(v.seen) ? v.seen : 0,
+          correct: isNonNegInt(v.correct) ? v.correct : 0,
+        }
+      : { seen: 0, correct: 0 };
+  return { mc: count(value.mc), free: count(value.free) };
 }
 
 /**
@@ -288,11 +307,17 @@ function validateGameState(value: unknown): GameState | null {
       isNonNegInt(stat.wrong) &&
       isDateOrNull(stat.lastSeen)
     ) {
+      const num = (v: unknown) => (isNonNegInt(v) ? v : 0);
       stats[word] = {
         seen: stat.seen,
         correct: stat.correct,
         wrong: stat.wrong,
         lastSeen: stat.lastSeen,
+        mcSeen: num(stat.mcSeen),
+        mcCorrect: num(stat.mcCorrect),
+        freeSeen: num(stat.freeSeen),
+        freeCorrect: num(stat.freeCorrect),
+        hints: num(stat.hints),
       };
     }
   }
@@ -336,6 +361,9 @@ function validateGameState(value: unknown): GameState | null {
       battleId: isNonNegInt(session.battleId) ? session.battleId : 0,
       lastDropRollKey:
         typeof session.lastDropRollKey === "string" ? session.lastDropRollKey : null,
+      formatStats: parseFormatStats(session.formatStats),
+      requeued: isWordList(session.requeued) ? session.requeued : [],
+      bossIndex: isNonNegInt(session.bossIndex) ? session.bossIndex : -1,
     },
     settings: {
       voiceURI: typeof settings.voiceURI === "string" ? settings.voiceURI : null,
@@ -467,6 +495,7 @@ export function clearLocalGameData(): SaveResult {
   try {
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(AUDIO_STORAGE_KEY);
+    localStorage.removeItem(AUDIO_V1_STORAGE_KEY);
     localStorage.removeItem(LEGACY_STORAGE_KEY);
     localStorage.removeItem(LEGACY_AUDIO_STORAGE_KEY);
     return { ok: true };
