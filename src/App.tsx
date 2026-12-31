@@ -584,9 +584,9 @@ export function App() {
             })}
           </div>
         )}
-        <div className={`arena-overlay pet-nameplate bottom-2.5 left-2.5 ${inBattle ? "!max-w-[54%]" : "!max-w-[90%]"}`}>
+        <div className={`arena-overlay pet-nameplate bottom-2.5 left-2.5 ${inBattle ? "!max-w-[47%]" : "!max-w-[90%]"}`}>
           <span className="nameplate-level" aria-hidden="true">{pet.stage + 1}</span>
-          <PawIcon />
+          {!inBattle && <PawIcon />}
           <span className="min-w-0 leading-tight">
             {inBattle
               ? `${pet.name} · ${STAGE_NAMES[pet.stage]}`
