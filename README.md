@@ -13,6 +13,11 @@ chính/đổi chỗ trong tab Đội pet).
 
 - **Phaser** vẽ đấu trường, pet và 36 kiểu quái (cuối mỗi phần là Boss).
 - **React + Tailwind CSS** cho câu hỏi, nút bấm và nhập chữ.
+- **Giao diện game đêm/kính mờ** tối ưu điện thoại: đấu trường pet lớn,
+  thẻ nhiệm vụ hôm nay với checklist 5 chặng, màu theo giai đoạn
+  (học teal · trắc nghiệm violet · tự luận amber · trùm rose/gold),
+  đáp án thẻ lớn, sổ tay ngữ pháp trong câu tự luận, thanh điều hướng
+  nổi có safe-area và tôn trọng `prefers-reduced-motion`.
 - **PWA**: cài lên màn hình chính, mở offline sau lần tải đầu tiên.
 - **Không database, không server.** Toàn bộ tiến độ (loài pet, album, XP,
   từ đã học, chuỗi ngày, cài đặt giọng đọc) lưu trong `localStorage` của
@@ -77,7 +82,7 @@ src/
   main.tsx                  mount React + đăng ký service worker
   App.tsx                   giao diện game (trang chủ, đấu trường, album,
                             từ đã học, cài đặt/sao lưu)
-  theme.css                 Tailwind + biến màu sáng/tối
+  theme.css                 Tailwind + hệ thiết kế đêm/kính mờ
   game/
     Arena.tsx               đấu trường Phaser: pet, quái, hiệu ứng
     species.ts              20 loài pet, độ hiếm, bốc trứng ngẫu nhiên
