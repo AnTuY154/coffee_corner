@@ -43,7 +43,9 @@ export interface GrammarLesson {
   titleEn: string;
   titleVi: string;
   formula: string;
-  explanationVi: string;
+  explanationVi: string; // short recap (synthesis card, hints)
+  theoryVi: string; // full theory passage (3–5 sentences) shown inside
+  // every tự luận / grammar-boss question — see grammar-theory.ts
   examples: Array<{ en: string; vi: string }>;
   mistake: { wrong: string; right: string; noteVi: string };
   mc: { prompt: string; options: string[]; answer: string };
@@ -73,7 +75,7 @@ export function grammarForDay(day: number): { lessonIndex: number; round: number
   };
 }
 
-function toLesson(tuple: GrammarTuple, index: number): GrammarLesson {
+function toLesson(tuple: GrammarTuple, index: number, theoryVi: string): GrammarLesson {
   const [
     level, titleEn, titleVi, formula, explanationVi,
     example1, example1Vi, example2, example2Vi,
@@ -87,6 +89,7 @@ function toLesson(tuple: GrammarTuple, index: number): GrammarLesson {
     titleVi,
     formula,
     explanationVi,
+    theoryVi,
     examples: [
       { en: example1, vi: example1Vi },
       { en: example2, vi: example2Vi },
@@ -116,9 +119,12 @@ export function loadGrammar(): Promise<GrammarLesson[]> {
     import("./grammar-a1"),
     import("./grammar-a2"),
     import("./grammar-b"),
-  ]).then(([a1, a2, b]) => {
+    import("./grammar-theory"),
+  ]).then(([a1, a2, b, theory]) => {
     const tuples = [...a1.GRAMMAR_A1, ...a2.GRAMMAR_A2, ...b.GRAMMAR_B];
-    cache = tuples.map((tuple, i) => toLesson(tuple, i));
+    cache = tuples.map((tuple, i) =>
+      toLesson(tuple, i, theory.GRAMMAR_THEORY[i] ?? tuple[4]),
+    );
     return cache;
   });
   return loading;

@@ -121,7 +121,9 @@ export interface SessionState {
   bossStage: number; // grammar final boss HP segment 0..2
   bossWrong: number; // wrong answers during the grammar boss
   grammarBossDone: boolean;
-  theorySeen: boolean; // theory strip starts expanded, then remembers
+  theorySeen: boolean; // theory block has been shown at least once
+  theoryOpen: boolean | null; // null = chưa từng bấm (mặc định mở ở câu
+  // tự luận đầu tiên); sau đó nhớ đúng lựa chọn mở/thu gọn của Anh
 }
 
 /** Long-term grammar progress across the 90-lesson curriculum. */
@@ -260,6 +262,7 @@ export function buildSession(state: Omit<GameState, "session">, today: string): 
     bossWrong: 0,
     grammarBossDone: false,
     theorySeen: false,
+    theoryOpen: null,
   };
 }
 

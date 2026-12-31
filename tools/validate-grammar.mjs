@@ -52,6 +52,44 @@ entries.forEach((e, idx) => {
 const titles = new Set(entries.map((e) => e[1]));
 chk(titles.size === entries.length, "duplicate lesson titles");
 
+// Theory passages: one original 3–5 sentence Vietnamese explanation per
+// lesson in grammar-theory.ts, index-aligned with the lesson tuples.
+let theory = [];
+try {
+  const ttext = readFileSync(join(dir, "grammar-theory.ts"), "utf8");
+  const body = ttext
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("//"))
+    .join("\n");
+  const arrStart = body.indexOf("= [", body.indexOf("GRAMMAR_THEORY")) + 2;
+  const arrEnd = body.lastIndexOf("]");
+  theory = JSON.parse(body.slice(arrStart, arrEnd + 1).replace(/,\s*\]/, "]"));
+} catch (err) {
+  fails.push(`grammar-theory.ts parse failed: ${err.message}`);
+}
+// Count passage sentences only: punctuation inside quoted English
+// examples (“Does he work?”) is not a sentence of the explanation.
+const sentenceCount = (t) =>
+  t.replace(/“[^”]*”/g, "“…”").split(/[.!?]+/).map((x) => x.trim()).filter(Boolean).length;
+chk(theory.length === 90, `theory total=${theory.length}, expected 90`);
+theory.forEach((t, idx) => {
+  chk(typeof t === "string" && t.trim().length >= 200,
+    `theory ${idx + 1}: too short (${typeof t === "string" ? t.trim().length : 0} chars)`);
+  const n = typeof t === "string" ? sentenceCount(t) : 0;
+  chk(n >= 3 && n <= 5, `theory ${idx + 1}: ${n} sentences, expected 3-5`);
+});
+chk(new Set(theory).size === theory.length, "duplicate theory passages");
+// Every lesson must carry formula + correct/wrong example + mistake note
+// alongside its theory passage (tuple fields 3,5,9,10,11).
+entries.forEach((e, idx) => {
+  chk(Boolean(e[3] && e[5] && e[9] && e[10] && e[11]),
+    `lesson ${idx + 1}: missing formula/example/mistake for theory block`);
+});
+const theorySentences = theory.map(sentenceCount);
+console.log(
+  `theory passages=${theory.length}/90 sentences min=${Math.min(...theorySentences)} max=${Math.max(...theorySentences)} distinct=${new Set(theory).size}`,
+);
+
 console.log(`grammar total=${entries.length} A1=${count("A1")} A2=${count("A2")} B1=${count("B1")} B2=${count("B2")}`);
 if (fails.length) { console.error("FAIL\n" + fails.join("\n")); process.exit(1); }
-console.log("grammar OK: 90 lessons, all fields present, MC answers valid");
+console.log("grammar OK: 90 lessons, theory passages 90/90, all fields present, MC answers valid");

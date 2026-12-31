@@ -426,6 +426,10 @@ function validateGameState(value: unknown): GameState | null {
       bossWrong: isNonNegInt(session.bossWrong) ? session.bossWrong : 0,
       grammarBossDone: session.grammarBossDone === true,
       theorySeen: session.theorySeen === true,
+      theoryOpen:
+        session.theoryOpen === true || session.theoryOpen === false
+          ? session.theoryOpen
+          : null,
     },
     settings: {
       voiceURI: typeof settings.voiceURI === "string" ? settings.voiceURI : null,

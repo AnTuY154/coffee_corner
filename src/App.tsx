@@ -1103,7 +1103,7 @@ function HomePanel({
         <p className="mt-2 text-sm text-[var(--dim)]">
           {session.grammarBossDone
             ? `Trùm cuối ngữ pháp hôm nay đã bị hạ${session.grammarCorrect === true ? " — không sai câu nào!" : "!"}`
-            : "Lý thuyết bài này lồng trong từng câu tự luận, cuối buổi học bài tổng hợp rồi đấu trùm cuối ngữ pháp."}
+            : "Mỗi câu tự luận lồng sẵn đoạn giải thích lý thuyết của bài này; cuối buổi học bài tổng hợp rồi đấu trùm cuối ngữ pháp."}
           {game.grammar.seen > 0
             ? ` Kiểm tra ngữ pháp: đúng ${game.grammar.correct}/${game.grammar.seen} lần đầu (${Math.round((game.grammar.correct / game.grammar.seen) * 100)}%).`
             : ""}
@@ -1391,11 +1391,15 @@ function BattlePanel({
               ? 14
               : 24
           : question.xp;
+  // Full theory passage lives inside every tự luận question and every
+  // grammar-boss question (including the boss trắc nghiệm máu 1).
   const showTheory =
     grammarLesson !== null &&
-    question.format === "free" &&
-    (kind === "newFree" || kind === "boss" || kind === "review");
-  const [theoryOpen, setTheoryOpen] = useState(!session.theorySeen);
+    (kind === "boss" ||
+      (question.format === "free" && (kind === "newFree" || kind === "review")));
+  // Default open on the first free question of the session; afterwards the
+  // toggle choice is remembered in the saved session.
+  const [theoryOpen, setTheoryOpen] = useState(session.theoryOpen ?? true);
 
   const [feedback, setFeedback] = useState<BattleFeedback | null>(null);
   const [chosen, setChosen] = useState<string>("");
@@ -1553,11 +1557,15 @@ function BattlePanel({
       // Tự luận ngữ pháp: blank is the grammar form, graded against the
       // accepted variants (contractions expanded both ways).
       grade = gradeGrammarAnswer(value, question.grammar) ? "correct" : "wrong";
+      const theoryTie =
+        question.type === "grammarFix"
+          ? `Theo lý thuyết trên, dạng đúng là “${question.grammar.answer}”.`
+          : `Theo lý thuyết trên, vì dấu hiệu “${question.grammar.cue}” nên dùng “${question.grammar.answer}”.`;
       if (grade === "correct") {
-        note = `${question.grammar.reasonVi} Lỗi hay mắc là “${question.grammar.wrongForm}” — Anh tránh đúng chỗ đó.`;
+        note = `${theoryTie} ${question.grammar.reasonVi} Lỗi hay mắc là “${question.grammar.wrongForm}” — Anh tránh đúng chỗ đó.`;
       } else {
         problems = [
-          `Đáp án đúng là “${question.grammar.answer}”. ${question.grammar.reasonVi}`,
+          `${theoryTie} ${question.grammar.reasonVi}`,
           `Anh gõ “${value.trim()}” — lỗi hay mắc ở câu này là “${question.grammar.wrongForm}”.`,
         ];
       }
@@ -1597,9 +1605,12 @@ function BattlePanel({
         kind: "correct",
         xp,
         note:
-          session.bossStage === 0
+          (session.bossStage === 0
             ? "Trùm vỡ máu 1! Máu 2: tự luận điền dạng ngữ pháp vào chỗ trống."
-            : "Trùm vỡ máu 2! Máu cuối: sửa lỗi ngữ pháp — gõ dạng đúng của cấu trúc vừa học.",
+            : "Trùm vỡ máu 2! Máu cuối: sửa lỗi ngữ pháp — gõ dạng đúng của cấu trúc vừa học.") +
+          (question.grammar
+            ? ` Theo lý thuyết trên, vì dấu hiệu “${question.grammar.cue}” nên dùng “${question.grammar.answer}”.`
+            : ""),
       });
       setBusy(true);
       trigger("petAttack");
@@ -1788,6 +1799,91 @@ function BattlePanel({
     </form>
   );
 
+  const theoryExample = grammarLesson?.examples[0];
+  const theoryBlock = showTheory && grammarLesson && (
+    <div className="mt-3 rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--surface-2)] px-4 py-3">
+      <button
+        type="button"
+        aria-expanded={theoryOpen}
+        aria-label={`${theoryOpen ? "Thu gọn" : "Mở"} đoạn giải thích lý thuyết ngữ pháp của câu này`}
+        onClick={() => {
+          const next = !theoryOpen;
+          setTheoryOpen(next);
+          update((g) => ({
+            ...g,
+            session: { ...g.session, theorySeen: true, theoryOpen: next },
+          }));
+        }}
+        className="flex w-full items-center justify-between gap-2 text-left"
+      >
+        <span className="text-sm font-extrabold text-[var(--accent)]">
+          📖 Lý thuyết · Bài {grammarLesson.index + 1} · {grammarLesson.level} —{" "}
+          {grammarLesson.titleVi}
+        </span>
+        <span aria-hidden="true" className="shrink-0 text-sm font-extrabold text-[var(--accent)]">
+          {theoryOpen ? "Thu gọn ▾" : "Đọc lý thuyết ▸"}
+        </span>
+      </button>
+      {theoryOpen && (
+        <div className="mt-2 space-y-2.5 text-[15px] leading-relaxed">
+          <p className="text-xs font-bold text-[var(--dim)]">{grammarLesson.titleEn}</p>
+          <p>{grammarLesson.theoryVi}</p>
+          <p className="rounded-xl bg-[var(--surface)] px-3.5 py-2.5">
+            <span className="font-extrabold text-[var(--accent)]">Công thức: </span>
+            <span className="font-bold">{grammarLesson.formula}</span>
+          </p>
+          <div className="space-y-1.5">
+            {theoryExample && (
+              <p>
+                <span className="font-extrabold text-[var(--mint)]">✓ Ví dụ đúng: </span>
+                <span className="font-semibold">{theoryExample.en}</span>{" "}
+                <span className="text-[var(--dim)]">({theoryExample.vi})</span>
+              </p>
+            )}
+            <p>
+              <span className="font-extrabold text-[var(--coral)]">✗ Lỗi người Việt hay mắc: </span>
+              <span className="line-through opacity-70">{grammarLesson.mistake.wrong}</span>
+              <br />
+              <span className="font-semibold">Đúng: {grammarLesson.mistake.right}</span>{" "}
+              <span className="text-[var(--dim)]">— {grammarLesson.mistake.noteVi}</span>
+            </p>
+          </div>
+          <p className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5">
+            <span className="font-extrabold">Áp dụng vào câu này: </span>
+            {question.type === "grammarFix" ? (
+              <>
+                câu sai ở trên vi phạm đúng điểm lý thuyết này — so nó với ví dụ đúng và lỗi hay
+                mắc, tìm phần sai rồi gõ dạng đúng vào chỗ trống (gõ “—” nếu phần sai cần xóa
+                hẳn).
+              </>
+            ) : question.grammar ? (
+              <>
+                dấu hiệu quyết định là{" "}
+                <span className="font-extrabold text-[var(--accent)]">
+                  “{question.grammar.cue}”
+                </span>{" "}
+                (đã tô sáng trong câu). Hãy xác định chủ ngữ, mốc thời gian hoặc từ khóa đó thuộc
+                trường hợp nào trong đoạn lý thuyết trên, đối chiếu công thức rồi suy ra dạng phải
+                điền. Từ “{entry.word}” ({entry.meaning}) chỉ là ngữ cảnh — chỗ trống không phải
+                từ vựng.
+              </>
+            ) : question.type === "grammarMc" ? (
+              <>
+                tìm dấu hiệu trong câu hỏi (chủ ngữ, mốc thời gian, từ khóa), đối chiếu với công
+                thức và ví dụ đúng ở trên, rồi chọn đáp án khớp với trường hợp đó.
+              </>
+            ) : (
+              <>
+                {theoryAspect(grammarLesson, session.index + session.bossStage, entry.example).label}
+                : {theoryAspect(grammarLesson, session.index + session.bossStage, entry.example).textVi}
+              </>
+            )}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2 text-sm font-bold">
@@ -1921,53 +2017,6 @@ function BattlePanel({
             <span className="ml-auto text-xs font-bold text-[var(--dim)]">+{segmentXp} XP</span>
           )}
         </div>
-
-        {showTheory && grammarLesson && (
-          <div className="mt-3 rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--surface-2)] px-4 py-3">
-            <button
-              type="button"
-              aria-expanded={theoryOpen}
-              aria-label={`${theoryOpen ? "Thu gọn" : "Mở"} lý thuyết ngữ pháp lồng trong câu này`}
-              onClick={() => {
-                const next = !theoryOpen;
-                setTheoryOpen(next);
-                if (!next) {
-                  update((g) => ({ ...g, session: { ...g.session, theorySeen: true } }));
-                }
-              }}
-              className="flex w-full items-center justify-between gap-2 text-left"
-            >
-              <span className="text-sm font-extrabold text-[var(--accent)]">
-                Lý thuyết lồng trong câu · Bài {grammarLesson.index + 1} {grammarLesson.level} —{" "}
-                {grammarLesson.titleVi}
-              </span>
-              <span aria-hidden="true" className="shrink-0 font-extrabold text-[var(--accent)]">
-                {theoryOpen ? "▾" : "▸"}
-              </span>
-            </button>
-            {theoryOpen && (
-              <div className="mt-1.5 text-sm leading-relaxed">
-                <p className="font-bold">{grammarLesson.formula}</p>
-                <p>{grammarLesson.explanationVi.split(". ")[0]}.</p>
-                {question.grammar ? (
-                  <p className="mt-1">
-                    <span className="font-extrabold">Dấu hiệu quyết định: </span>
-                    “{question.grammar.cue}” trong câu cho biết dạng ngữ pháp phải điền vào chỗ
-                    trống. Từ “{entry.word}” ({entry.meaning}) chỉ là ngữ cảnh — chỗ trống không
-                    phải từ vựng.
-                  </p>
-                ) : (
-                  <p className="mt-1">
-                    <span className="font-extrabold">
-                      {theoryAspect(grammarLesson, session.index + session.bossStage, entry.example).label}:{" "}
-                    </span>
-                    {theoryAspect(grammarLesson, session.index + session.bossStage, entry.example).textVi}
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
-        )}
 
         <div className="mt-3">
           {question.type === "meaning" && (
@@ -2115,6 +2164,8 @@ function BattlePanel({
           )}
         </div>
 
+        {theoryBlock}
+
         {freeInput}
 
         {question.options.length > 0 && (
@@ -2208,7 +2259,8 @@ function BattlePanel({
             ) : (question.type === "grammarMc" || question.type === "grammarFill") && grammarLesson ? (
               <>
                 <p className="mt-1.5 text-[15px]">
-                  Đáp án đúng: <span className="font-extrabold">{question.answer}</span>.{" "}
+                  Theo lý thuyết trên, đáp án đúng là{" "}
+                  <span className="font-extrabold">{question.answer}</span>.{" "}
                   {grammarLesson.explanationVi}
                 </p>
                 <p className="mt-1 text-sm text-[var(--dim)]">
@@ -2492,7 +2544,7 @@ function TransitionPanel({
         </h2>
         <p className="mt-2 text-[15px] text-[var(--dim)]">
           Cả {session.queue.length} quái đã vỡ 1/2 máu và đang quay lại với băng bó, vết nứt và mồ hôi.
-          Mỗi câu tự luận chỗ trống là dạng ngữ pháp hôm nay phải tự điền — đọc dải lý thuyết, tìm
+          Mỗi câu tự luận chỗ trống là dạng ngữ pháp hôm nay phải tự điền — đọc đoạn giải thích lý thuyết trong thẻ câu hỏi, tìm
           dấu hiệu được tô sáng trong câu, rồi gõ đúng dạng của từ.
         </p>
         <div className="mt-3 flex flex-wrap justify-center gap-1.5">
@@ -2607,7 +2659,9 @@ function GrammarPanel({
             {lesson.formula}
           </p>
           <p className="border-t border-[var(--border)] px-4 py-3 text-[15px] leading-relaxed">
-            {lesson.explanationVi}
+            <span className="font-extrabold">Tóm tắt nhanh: </span>
+            {lesson.explanationVi} Đoạn lý thuyết đầy đủ Anh đã đọc lồng trong từng câu tự luận —
+            ở đây chỉ cần nhìn bảng công thức, ví dụ và mối nối với bài trước trước khi đấu trùm.
           </p>
         </div>
         <div className="mt-3 space-y-2">
