@@ -354,7 +354,7 @@ export function App() {
   }, [currentMonster, isGrammarBoss]);
 
   return (
-    <div className="game-shell mx-auto flex h-dvh w-full max-w-xl flex-col text-[var(--text)]">
+    <div className="game-shell mx-auto flex h-dvh-safe w-full max-w-xl flex-col text-[var(--text)]">
 
       {/* Status bar */}
       <header className="flex items-center gap-2 px-3.5 pt-2.5 pb-2" aria-label="Chỉ số của Anh">
@@ -431,9 +431,9 @@ export function App() {
             })}
           </div>
         )}
-        <div className={`arena-overlay bottom-2.5 left-2.5 ${inBattle ? "!max-w-[54%]" : "!max-w-[78%]"}`}>
+        <div className={`arena-overlay bottom-2.5 left-2.5 ${inBattle ? "!max-w-[54%]" : "!max-w-[90%]"}`}>
           <PawIcon />
-          <span className="min-w-0 truncate">
+          <span className={inBattle ? "min-w-0 truncate" : "min-w-0 leading-tight"}>
             {pet.name} · {petSpecies.name} · {STAGE_NAMES[pet.stage]}
             {companions.length > 0 ? ` + ${companions.map((c) => c.name).join(", ")}` : ""}
             {pet.generation > 1 ? ` · đời ${pet.generation}` : ""}
