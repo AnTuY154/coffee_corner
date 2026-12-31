@@ -1763,6 +1763,27 @@ button.hud-pill:active { transform: translateY(3px) scale(0.98); }
 .battle-hud { padding: 0.8rem 0.9rem; }
 .queue-chip { min-height: 1.95rem; padding: 0.26rem 0.52rem; font-size: 0.68rem; }
 
+/* --- Arena scene pass: phase banner, head nameplates, VS, corner gems --- */
+.arena-frame { border: 3px solid rgba(255,210,63,0.55); border-radius: 30px; box-shadow: 0 6px 0 rgba(10,6,30,0.85), 0 18px 36px rgba(5,2,20,0.55), inset 0 0 0 2px rgba(255,255,255,0.08); }
+.arena-gem { position: absolute; z-index: 6; width: 13px; height: 13px; transform: rotate(45deg); border-radius: 3px; background: linear-gradient(135deg, #fff3c4, #ffd23f 45%, #f59e0b); box-shadow: 0 0 10px rgba(255,210,63,0.8), inset 0 0 0 1.5px rgba(146,64,14,0.65); pointer-events: none; }
+.arena-gem-tl { top: 7px; left: 7px; } .arena-gem-tr { top: 7px; right: 7px; }
+.arena-gem-bl { bottom: 7px; left: 7px; } .arena-gem-br { bottom: 7px; right: 7px; }
+.phase-banner { position: absolute; top: 9px; left: 50%; transform: translateX(-50%); z-index: 5; display: inline-flex; align-items: center; gap: 6px; max-width: 62%; padding: 6px 14px; border-radius: 999px; background: linear-gradient(180deg, rgba(76,45,140,0.94), rgba(43,24,92,0.94)); border: 2px solid rgba(255,210,63,0.75); box-shadow: 0 3px 0 rgba(10,6,30,0.8), 0 8px 18px rgba(5,2,20,0.45); color: #fff7e0; font-family: var(--font-display); font-weight: 800; font-size: 13.5px; letter-spacing: 0.02em; white-space: nowrap; text-shadow: 0 2px 0 rgba(10,6,30,0.55); pointer-events: none; }
+.phase-banner-boss { background: linear-gradient(180deg, rgba(153,27,27,0.95), rgba(92,16,32,0.95)); border-color: #ffd23f; color: #ffe9a8; animation: bossBannerIn 0.5s cubic-bezier(0.2,1.6,0.4,1) both; }
+.nameplate { position: absolute; top: 15%; z-index: 5; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; max-width: 46%; padding: 4px 10px 4px 5px; border-radius: 999px; background: linear-gradient(180deg, rgba(30,20,64,0.92), rgba(18,12,44,0.92)); border: 2px solid rgba(255,210,63,0.8); box-shadow: 0 3px 0 rgba(10,6,30,0.8); color: #fff7e0; font-family: var(--font-display); font-weight: 800; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.nameplate-mon { left: 73%; border-color: rgba(255,93,115,0.85); padding-left: 10px; }
+.vs-badge { position: absolute; left: 50%; top: 52%; z-index: 5; transform: translate(-50%,-50%) rotate(-6deg); display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #ffe9a8, #ffb340 55%, #f97316); border: 3px solid #fff7e0; box-shadow: 0 4px 0 rgba(124,45,18,0.9), 0 0 22px rgba(255,179,64,0.75); color: #7c2d12; font-family: var(--font-display); font-weight: 900; font-size: 16px; letter-spacing: 0.03em; pointer-events: none; animation: vsPulse 1.6s ease-in-out infinite; }
+@keyframes vsPulse { 0%,100% { transform: translate(-50%,-50%) rotate(-6deg) scale(1); } 50% { transform: translate(-50%,-50%) rotate(-3deg) scale(1.1); } }
+@media (prefers-reduced-motion: reduce) { .vs-badge, .phase-banner-boss { animation: none; } }
+
+.nameplate-home { top: 19%; max-width: 72%; }
+.pet-speech { top: 2.35rem; max-width: 44%; font-size: 12.5px; }
+.pet-speech { top: 0.55rem; }
+.nameplate-home { top: 24.5%; }
+
+.nameplate .hp-segment { width: 20px; height: 8px; }
+.nameplate-mon { max-width: 48%; }
+
 /* Safe-area helpers for the bottom tab bar (standalone build). */
 @utility pb-safe {
   padding-bottom: env(safe-area-inset-bottom);

@@ -513,7 +513,7 @@ export function App() {
       {/* Arena */}
       <div
         className={`arena-frame relative mx-2.5 shrink-0 overflow-hidden ${isGrammarBoss ? "arena-boss" : ""} ${session.phase === "home" ? "arena-home" : ""}`}
-        style={{ height: inBattle ? "28.5dvh" : "39dvh", minHeight: inBattle ? 190 : 248, maxHeight: inBattle ? 272 : 356 }}
+        style={{ height: inBattle ? "34dvh" : "42dvh", minHeight: inBattle ? 232 : 272, maxHeight: inBattle ? 330 : 392 }}
       >
         <Arena
           petSpecies={pet.speciesId}
@@ -527,11 +527,38 @@ export function App() {
           combo={session.combo}
           effect={effect}
         />
-        {/* Hearts + monster name overlay */}
+        {/* Corner gems on the chunky arena frame */}
+        <span className="arena-gem arena-gem-tl" aria-hidden="true" />
+        <span className="arena-gem arena-gem-tr" aria-hidden="true" />
+        <span className="arena-gem arena-gem-bl" aria-hidden="true" />
+        <span className="arena-gem arena-gem-br" aria-hidden="true" />
+        {/* Phase banner: proper HUD strip top-center */}
+        {session.phase !== "home" && session.phase !== "complete" && (
+          <div className={`phase-banner ${isGrammarBoss && session.phase === "grammarBoss" ? "phase-banner-boss" : ""}`} role="status">
+            {isGrammarBoss && session.phase === "grammarBoss" ? (
+              <><Crown size={15} aria-hidden="true" /> TRÙM CUỐI NGỮ PHÁP <Crown size={15} aria-hidden="true" /></>
+            ) : session.phase === "newLearn" ? (
+              <><BookIcon /> Học 1 lượt · Từ {session.learnIndex + 1}/{session.queue.length}</>
+            ) : session.phase === "newMc" ? (
+              <><SwordIcon /> Trắc nghiệm · Quái {session.index + 1}/{session.queue.length}</>
+            ) : session.phase === "newFree" ? (
+              <><WandSparkles size={15} aria-hidden="true" /> Tự luận · Quái {session.index + 1}/{session.queue.length}</>
+            ) : session.phase === "review" ? (
+              <><SwordIcon /> Ôn tập · Quái {session.index + 1}/{session.queue.length}</>
+            ) : session.phase === "grammarSynthesis" ? (
+              <><BookIcon /> Tổng hợp ngữ pháp</>
+            ) : session.phase === "relearn" ? (
+              <><BookIcon /> Học lại từ đã sai</>
+            ) : (
+              <><SwordIcon /> Vào trận</>
+            )}
+          </div>
+        )}
+        {/* Pet hearts top-left */}
         {(session.phase === "review" || session.phase === "newMc" || session.phase === "newFree" || session.phase === "grammarBoss") && (
           <div className="arena-overlay top-2.5 left-2.5" aria-label={`Máu pet: ${session.hearts} trên 5`}>
             {[0, 1, 2, 3, 4].map((i) => (
-              <HeartIcon key={i} filled={i < session.hearts} size={19} />
+              <HeartIcon key={i} filled={i < session.hearts} size={17} />
             ))}
           </div>
         )}
@@ -551,51 +578,45 @@ export function App() {
             </div>
           </>
         )}
-        {isGrammarBoss && session.phase === "grammarBoss" && (
-          <div className="boss-banner" aria-hidden="true">
-            <Crown size={16} aria-hidden="true" /> TRÙM CUỐI NGỮ PHÁP <Crown size={16} aria-hidden="true" />
-          </div>
+        {/* VS badge between the fighters */}
+        {currentMonster && session.phase !== "home" && (
+          <div className="vs-badge" aria-hidden="true">VS</div>
         )}
+        {/* Pet nameplate above its head */}
+        <div
+          className={`nameplate nameplate-pet ${currentMonster ? "" : "nameplate-home"}`}
+          style={{ left: currentMonster ? "27%" : companions.length > 0 ? "36%" : "50%" }}
+          aria-label={`${pet.name}, ${petSpecies.name}, giai đoạn ${STAGE_NAMES[pet.stage]}`}
+        >
+          <span className="nameplate-level" aria-hidden="true">{pet.stage + 1}</span>
+          <span className="min-w-0 leading-tight">
+            {pet.name} · {STAGE_NAMES[pet.stage]}
+            {!currentMonster && companions.length > 0 ? ` + ${companions.map((c) => c.name).join(", ")}` : ""}
+            {pet.generation > 1 ? ` · đời ${pet.generation}` : ""}
+          </span>
+          {!currentMonster && <RarityBadge speciesId={pet.speciesId} />}
+        </div>
+        {/* Monster nameplate above its head, with HP segments */}
         {currentMonster && (
-          <div className="arena-overlay top-2.5 right-2.5 font-[family-name:var(--font-display)] text-sm">
-            {isGrammarBoss ? <CrownIcon /> : session.phase === "newLearn" ? <BookIcon /> : <SwordIcon />}
-            <span className="max-w-[11rem] truncate">
-              {isGrammarBoss
-                ? "Trùm cuối ngữ pháp"
-                : session.phase === "newLearn"
-                  ? `Từ ${session.learnIndex + 1}/${session.queue.length} · “${currentMonster}”`
-                  : `${isBossMonster ? "Boss · " : ""}Quái “${currentMonster}”`}
+          <div
+            className="nameplate nameplate-mon"
+            aria-label={
+              isGrammarBoss
+                ? `Trùm cuối ngữ pháp, máu còn ${3 - session.bossStage} trên 3`
+                : `Quái ${currentMonster}, máu còn ${session.phase === "newFree" ? 1 : 2} trên 2`
+            }
+          >
+            <span className="min-w-0 leading-tight">
+              {isGrammarBoss ? "Trùm ngữ pháp" : isBossMonster ? `Boss “${currentMonster}”` : `“${currentMonster}”`}
+            </span>
+            <span className="flex shrink-0 gap-1" aria-hidden="true">
+              {(isGrammarBoss ? [0, 1, 2] : [0, 1]).map((i) => {
+                const left = isGrammarBoss ? 3 - session.bossStage : session.phase === "newFree" ? 1 : 2;
+                return <span key={i} className={`hp-segment ${i < left ? "filled" : ""}`} />;
+              })}
             </span>
           </div>
         )}
-        {(session.phase === "newMc" || session.phase === "newFree" || session.phase === "grammarBoss") && (
-          <div
-            className="arena-overlay top-12 right-2.5"
-            aria-label={
-              session.phase === "grammarBoss"
-                ? `Máu trùm ngữ pháp: còn ${3 - session.bossStage} trên 3`
-                : `Máu quái: còn ${session.phase === "newMc" ? 2 : 1} trên 2`
-            }
-          >
-            {(session.phase === "grammarBoss" ? [0, 1, 2] : [0, 1]).map((i) => {
-              const left =
-                session.phase === "grammarBoss" ? 3 - session.bossStage : session.phase === "newMc" ? 2 : 1;
-              return <span key={i} className={`hp-segment ${i < left ? "filled" : ""}`} />;
-            })}
-          </div>
-        )}
-        <div className={`arena-overlay pet-nameplate bottom-2.5 left-2.5 ${inBattle ? "!max-w-[47%]" : "!max-w-[90%]"}`}>
-          <span className="nameplate-level" aria-hidden="true">{pet.stage + 1}</span>
-          {!inBattle && <PawIcon />}
-          <span className="min-w-0 leading-tight">
-            {inBattle
-              ? `${pet.name} · ${STAGE_NAMES[pet.stage]}`
-              : `${pet.name} · ${petSpecies.name} · ${STAGE_NAMES[pet.stage]}`}
-            {!inBattle && companions.length > 0 ? ` + ${companions.map((c) => c.name).join(", ")}` : ""}
-            {pet.generation > 1 ? ` · đời ${pet.generation}` : ""}
-          </span>
-          {!inBattle && <RarityBadge speciesId={pet.speciesId} />}
-        </div>
         {celebration && (
           <CelebrationBanner
             celebration={celebration}
@@ -608,7 +629,7 @@ export function App() {
           />
         )}
         {(session.phase === "review" || session.phase === "newMc" || session.phase === "newFree" || session.phase === "grammarBoss") && (
-          <div className="arena-overlay combo-meter right-2.5 bottom-2.5 flex-col !items-stretch !gap-1 !rounded-2xl" aria-label={`Trận này được ${session.sessionXp} XP, combo ${session.combo}`}>
+          <div className="arena-overlay combo-meter bottom-2.5 left-1/2 -translate-x-1/2 flex-col !items-stretch !gap-1 !rounded-2xl" aria-label={`Trận này được ${session.sessionXp} XP, combo ${session.combo}`}>
             <span className="flex items-center justify-between gap-3">
               <span className="inline-flex items-center gap-1 text-[var(--amber)]"><Zap size={14} aria-hidden="true" /> +{session.sessionXp} XP</span>
               <span className={session.combo >= 3 ? "combo-hot" : ""}>

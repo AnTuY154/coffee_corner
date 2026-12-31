@@ -567,7 +567,7 @@ export function formatOfType(type: QuestionType): QuestionFormat {
  * (attempt > 0) keep the format and rotate the type within it.
  */
 export function questionTypeFor(
-  kind: "review" | "new",
+  _kind: "review" | "new",
   index: number,
   attempt: number,
   queueLength: number,

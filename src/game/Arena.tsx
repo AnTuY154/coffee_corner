@@ -394,6 +394,30 @@ function drawEgg(ctx: Ctx, sp: SpeciesDef, mood: PetMood, silhouette: boolean) {
   if (!silhouette && mood !== "dead" && (sp.rarity === "epic" || sp.rarity === "legendary")) {
     rarityAura(ctx, cy, 46, sp.rarity === "legendary" ? "#ffb340" : C.accent, sp.rarity === "legendary" ? 1.15 : 0.8);
   }
+  if (!silhouette) {
+    // Cozy nest: layered twig arcs + grass blades cradling the egg.
+    ctx.lineCap = "round";
+    for (const [ny, nw, col, lw] of [[-8, 52, "#8a5a2e", 6], [-3, 58, "#a9713a", 6], [2, 62, "#7c4f24", 7]] as const) {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.ellipse(0, ny - 14, nw, 20, 0, Math.PI * 0.12, Math.PI * 0.88);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = "rgba(52,180,120,0.9)";
+    ctx.lineWidth = 4;
+    for (const gx of [-52, -38, 40, 54]) {
+      ctx.beginPath();
+      ctx.moveTo(gx, 4);
+      ctx.quadraticCurveTo(gx + (gx < 0 ? -5 : 5), -14, gx + (gx < 0 ? -11 : 11), -24);
+      ctx.stroke();
+    }
+    ctx.fillStyle = "#ffe9a8";
+    for (const [sx, sy, sr] of [[-58, -52, 5], [56, -70, 6], [48, -26, 4]] as const) {
+      star(ctx, sx, sy, sr);
+      ctx.fill();
+    }
+  }
   const grad = bodyGradient(ctx, cy - ry, 0, silhouette || mood === "dead" ? C.body : C.belly, C.body);
   ellipse(ctx, 0, cy, rx, ry);
   fillStroke(ctx, grad, 5);
@@ -3091,6 +3115,7 @@ class ArenaScene extends Phaser.Scene {
   private monBlink = false;
   private theme: ArenaTheme = "night";
   private bgKey = "";
+  private bgHasMonster = false;
   private lastStage = 0;
   private reducedMotion = false;
   private lowFx = false;
@@ -3332,7 +3357,7 @@ class ArenaScene extends Phaser.Scene {
           (this.monBox.y < 0 || this.monBox.alpha < 0.9)
         ) {
           this.monBox
-            .setPosition(this.scale.width * 0.74, this.scale.height * 0.88)
+            .setPosition(this.scale.width * 0.73, this.scale.height * 0.845)
             .setScale(1)
             .setAngle(0)
             .setAlpha(1);
@@ -3381,22 +3406,25 @@ class ArenaScene extends Phaser.Scene {
     const w = this.scale.width;
     const h = this.scale.height;
     if (!w || !h || !this.bgSky) return;
+    this.bgHasMonster = this.monParams !== null;
     this.makeBackground(w, h);
     this.bgSky.setTexture("arena-sky").setDisplaySize(w, h);
     this.bgFar.setTexture("arena-far").setDisplaySize(w + 16, h);
     this.bgFloor.setTexture("arena-floor").setDisplaySize(w, h);
-    const groundY = h * 0.88;
-    const actorSize = Math.min(h * 0.7, w * 0.45, 212);
-    const monSize = actorSize * (this.monParams?.boss ? 1.18 : 1);
+    const groundY = h * 0.845;
+    // Character art fills ~40-51% of its square texture, so the sprite box
+    // is ~1.05x arena height to land the visible character at 42-53%.
+    const actorSize = Math.min(h * 1.05, w * 0.54, 320);
+    const monSize = actorSize * (this.monParams?.boss ? 1.14 : 1.02);
     this.petSprite.setDisplaySize(actorSize, actorSize);
     this.monSprite.setDisplaySize(monSize, monSize);
     const hasMonster = this.monParams !== null;
-    const mainX = hasMonster ? w * 0.26 : this.compParams.length > 0 ? w * 0.36 : w * 0.26;
+    const mainX = hasMonster ? w * 0.27 : this.compParams.length > 0 ? w * 0.36 : w * 0.5;
     this.petBox.setPosition(mainX, groundY);
-    this.monBox.setPosition(w * 0.74, groundY);
+    this.monBox.setPosition(w * 0.73, groundY);
     // Companions stand smaller beside the main pet (home and arena alike).
     const compSize = actorSize * 0.56;
-    const compXs = hasMonster ? [w * 0.085, w * 0.435] : [w * 0.13, w * 0.59];
+    const compXs = hasMonster ? [w * 0.08, w * 0.46] : [w * 0.13, w * 0.59];
     this.compBoxes.forEach((box, i) => {
       const visible = i < this.compParams.length;
       box.setVisible(visible).setPosition(compXs[i] ?? w * 0.1, groundY);
@@ -3407,9 +3435,9 @@ class ArenaScene extends Phaser.Scene {
         .setDisplaySize(compSize * 0.64, compSize * 0.16);
     });
     this.petShadow.setPosition(mainX, groundY + 4).setDisplaySize(actorSize * 0.64, actorSize * 0.16);
-    this.monShadow.setPosition(w * 0.74, groundY + 4).setDisplaySize(monSize * 0.64, monSize * 0.16);
+    this.monShadow.setPosition(w * 0.73, groundY + 4).setDisplaySize(monSize * 0.64, monSize * 0.16);
     this.petReflect.setPosition(mainX, groundY + 3).setDisplaySize(actorSize, actorSize * 0.36);
-    this.monReflect.setPosition(w * 0.74, groundY + 3).setDisplaySize(monSize, monSize * 0.36);
+    this.monReflect.setPosition(w * 0.73, groundY + 3).setDisplaySize(monSize, monSize * 0.36);
     const petAuraSize = actorSize * 1.9;
     this.petAura
       .setPosition(mainX, groundY - actorSize * 0.46)
@@ -3417,7 +3445,7 @@ class ArenaScene extends Phaser.Scene {
       .setData("baseScale", this.petAura.scaleX);
     const monAuraSize = monSize * 2;
     this.monAura
-      .setPosition(w * 0.74, groundY - monSize * 0.46)
+      .setPosition(w * 0.73, groundY - monSize * 0.46)
       .setDisplaySize(monAuraSize, monAuraSize)
       .setData("baseScale", this.monAura.scaleX);
     this.rays.setPosition(mainX, groundY - actorSize * 0.45);
@@ -3539,12 +3567,12 @@ class ArenaScene extends Phaser.Scene {
   }
 
   private makeBackground(w: number, h: number) {
-    const key = `${this.theme}-${Math.round(w)}x${Math.round(h)}`;
+    const key = `${this.theme}-${Math.round(w)}x${Math.round(h)}-${this.bgHasMonster ? "vs" : "home"}`;
     if (key === this.bgKey) return;
     this.bgKey = key;
     const T = THEMES[this.theme];
     const SS = 2; // supersample the backdrop for crisp gradients/edges
-    const groundY = h * 0.82;
+    const groundY = h * 0.845;
 
     // --- sky layer: gradient, aurora, stars, celestial body ---
     this.makeCanvasTexture("arena-sky", Math.round(w * SS), Math.round(h * SS), (ctx) => {
@@ -3584,21 +3612,21 @@ class ArenaScene extends Phaser.Scene {
       // celestial body with halo (moon / sun / planet by theme)
       const mx = w * 0.88;
       const my = h * 0.15;
-      const halo = ctx.createRadialGradient(mx, my, 4, mx, my, 52);
+      const halo = ctx.createRadialGradient(mx, my, 4, mx, my, 78);
       halo.addColorStop(0, hexA(T.celestial, 0.5));
       halo.addColorStop(1, hexA(T.celestial, 0));
       ctx.fillStyle = halo;
       ctx.beginPath();
-      ctx.arc(mx, my, 52, 0, Math.PI * 2);
+      ctx.arc(mx, my, 78, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = T.celestial;
       ctx.beginPath();
-      ctx.arc(mx, my, 17, 0, Math.PI * 2);
+      ctx.arc(mx, my, 22, 0, Math.PI * 2);
       ctx.fill();
       if (this.theme === "night" || this.theme === "forest") {
         ctx.fillStyle = T.sky[1];
         ctx.beginPath();
-        ctx.arc(mx + 8, my - 4, 14, 0, Math.PI * 2);
+        ctx.arc(mx + 10, my - 5, 18, 0, Math.PI * 2);
         ctx.fill();
       } else if (this.theme === "cyber") {
         ctx.strokeStyle = hexA(T.celestial, 0.8);
@@ -3803,6 +3831,23 @@ class ArenaScene extends Phaser.Scene {
           ctx.globalAlpha = 1;
         }
       }
+      // Pine silhouettes along the horizon for depth (all themes).
+      ctx.fillStyle = "rgba(8,6,26,0.72)";
+      for (let i = 0; i < 11; i++) {
+        const tx = (i / 10) * W + ((i * 53) % 17) - 8;
+        const th = h * (0.16 + ((i * 41) % 13) / 100);
+        const tw = 17 + ((i * 29) % 12);
+        for (let tier = 0; tier < 3; tier++) {
+          const ty = groundY + 6 - (th / 3) * tier;
+          ctx.beginPath();
+          ctx.moveTo(tx - tw * (1 - tier * 0.24), ty);
+          ctx.lineTo(tx, ty - th / 2.7);
+          ctx.lineTo(tx + tw * (1 - tier * 0.24), ty);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.fillRect(tx - 2.5, groundY - 2, 5, 10);
+      }
       // glowing side crystals / props
       for (const [cx, ch, color] of [[0.045, 0.3, T.crystals[0]!], [0.095, 0.2, T.crystals[1]!], [0.955, 0.32, T.crystals[2]!], [0.905, 0.2, T.crystals[3]!]] as const) {
         ctx.save();
@@ -3825,85 +3870,110 @@ class ArenaScene extends Phaser.Scene {
       }
     });
 
-    // --- floor layer: spotlights, rune arena, foreground, vignette ---
+    // --- floor layer: soft light pools, twin platforms, foreground ---
     this.makeCanvasTexture("arena-floor", Math.round(w * SS), Math.round(h * SS), (ctx) => {
       ctx.scale(SS, SS);
-      for (const fx of [0.26, 0.74]) {
-        const cone = ctx.createLinearGradient(0, 0, 0, groundY);
-        cone.addColorStop(0, "rgba(255,244,214,0.17)");
-        cone.addColorStop(1, "rgba(255,244,214,0.02)");
-        ctx.fillStyle = cone;
-        ctx.beginPath();
-        ctx.moveTo(w * fx - 15, 0);
-        ctx.lineTo(w * fx + 15, 0);
-        ctx.lineTo(w * fx + w * 0.18, groundY + 16);
-        ctx.lineTo(w * fx - w * 0.18, groundY + 16);
-        ctx.closePath();
-        ctx.fill();
-        const pool = ctx.createRadialGradient(w * fx, groundY + 14, 4, w * fx, groundY + 14, w * 0.19);
-        pool.addColorStop(0, "rgba(255,240,200,0.28)");
+      // Gentle light pools under each fighter (no harsh cones).
+      const stageXs = this.bgHasMonster ? [0.27, 0.73] : [0.5];
+      for (const fx of stageXs) {
+        const pool = ctx.createRadialGradient(w * fx, groundY + 10, 4, w * fx, groundY + 10, w * 0.21);
+        pool.addColorStop(0, "rgba(255,240,200,0.3)");
+        pool.addColorStop(0.6, "rgba(255,240,200,0.12)");
         pool.addColorStop(1, "rgba(255,240,200,0)");
         ctx.fillStyle = pool;
         ctx.beginPath();
-        ctx.ellipse(w * fx, groundY + 14, w * 0.19, 30, 0, 0, Math.PI * 2);
+        ctx.ellipse(w * fx, groundY + 10, w * 0.21, 34, 0, 0, Math.PI * 2);
         ctx.fill();
       }
-      const ground = ctx.createRadialGradient(w / 2, groundY, 10, w / 2, groundY, w * 0.58);
+      // Ground meadow: broad ellipse with a clear horizon rim.
+      const ground = ctx.createRadialGradient(w / 2, groundY, 10, w / 2, groundY, w * 0.6);
       ground.addColorStop(0, T.floor[0]);
       ground.addColorStop(1, T.floor[1]);
       ctx.fillStyle = ground;
       ctx.beginPath();
-      ctx.ellipse(w / 2, groundY + 18, w * 0.56, 50, 0, 0, Math.PI * 2);
+      ctx.ellipse(w / 2, groundY + 22, w * 0.58, 54, 0, 0, Math.PI * 2);
       ctx.fill();
-      // stone tiles hint
-      ctx.strokeStyle = "rgba(255,255,255,0.07)";
+      ctx.strokeStyle = hexA(T.celestial, 0.35);
       ctx.lineWidth = 2;
-      for (let i = -3; i <= 3; i++) {
+      ctx.beginPath();
+      ctx.ellipse(w / 2, groundY + 22, w * 0.58, 54, 0, Math.PI * 1.08, Math.PI * 1.92);
+      ctx.stroke();
+      // Fighter platforms with rim light (twin in battle, center at home).
+      for (const fx of stageXs) {
+        const plat = ctx.createRadialGradient(w * fx, groundY + 6, 4, w * fx, groundY + 10, w * 0.17);
+        plat.addColorStop(0, "rgba(255,255,255,0.22)");
+        plat.addColorStop(0.55, "rgba(255,255,255,0.07)");
+        plat.addColorStop(1, "rgba(0,0,0,0.12)");
+        ctx.fillStyle = plat;
         ctx.beginPath();
-        ctx.moveTo(w / 2 + i * w * 0.13, groundY - 16);
-        ctx.lineTo(w / 2 + i * w * 0.17, groundY + 58);
+        ctx.ellipse(w * fx, groundY + 10, w * 0.165, 23, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = T.ring;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.ellipse(w * fx, groundY + 10, w * 0.165, 23, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = "rgba(255,255,255,0.28)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.ellipse(w * fx, groundY + 10, w * 0.13, 17, 0, 0, Math.PI * 2);
         ctx.stroke();
       }
-      ctx.strokeStyle = T.ring;
-      ctx.lineWidth = 2.5;
+      // VS energy: a soft glow column + sparkles between the fighters.
+      if (this.bgHasMonster) {
+      const vsGlow = ctx.createRadialGradient(w / 2, groundY - h * 0.22, 2, w / 2, groundY - h * 0.22, w * 0.14);
+      vsGlow.addColorStop(0, "rgba(255,210,63,0.34)");
+      vsGlow.addColorStop(1, "rgba(255,210,63,0)");
+      ctx.fillStyle = vsGlow;
       ctx.beginPath();
-      ctx.ellipse(w / 2, groundY + 18, w * 0.48, 40, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.strokeStyle = hexA(T.celestial, 0.55);
-      ctx.lineWidth = 3;
-      ctx.setLineDash([7, 11]);
-      ctx.beginPath();
-      ctx.ellipse(w / 2, groundY + 18, w * 0.41, 32, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      // rune ticks around the ring
-      ctx.fillStyle = T.ring;
-      for (let i = 0; i < 16; i++) {
-        const a = (i / 16) * Math.PI * 2;
-        const rxp = w / 2 + Math.cos(a) * w * 0.445;
-        const ryp = groundY + 18 + Math.sin(a) * 36;
-        ctx.save();
-        ctx.translate(rxp, ryp);
-        ctx.rotate(a + Math.PI / 2);
-        ctx.fillRect(-1.5, -5, 3, 10);
-        ctx.restore();
-      }
-      // foreground silhouettes (grass / coral / shards by theme)
-      ctx.fillStyle = "rgba(6,3,20,0.55)";
-      for (let i = 0; i < 26; i++) {
-        const gx = ((i * 83 + 7) % 100) / 100 * w;
-        const gh = 14 + ((i * 37) % 26);
-        ctx.beginPath();
-        ctx.moveTo(gx - 5, h);
-        ctx.quadraticCurveTo(gx, h - gh, gx + 6 + (i % 3) * 3, h - gh * 0.55);
-        ctx.quadraticCurveTo(gx + 3, h - gh * 0.3, gx + 6, h);
-        ctx.closePath();
+      ctx.ellipse(w / 2, groundY - h * 0.22, w * 0.14, h * 0.24, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ffe9a8";
+      for (let i = 0; i < 9; i++) {
+        const sx = w / 2 + (((i * 37) % 41) - 20);
+        const sy = groundY - h * (0.08 + ((i * 29) % 34) / 100);
+        ctx.globalAlpha = 0.35 + ((i * 23) % 55) / 100;
+        star(ctx, sx, sy, 3 + (i % 3));
         ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      }
+      // Foreground: grass tufts, flowers and rocks along the bottom edge.
+      for (let i = 0; i < 30; i++) {
+        const gx = ((i * 83 + 7) % 100) / 100 * w;
+        const gh = 13 + ((i * 37) % 24);
+        ctx.strokeStyle = i % 3 === 0 ? "rgba(45,212,191,0.75)" : "rgba(34,120,90,0.85)";
+        ctx.lineWidth = 3;
+        ctx.lineCap = "round";
+        for (const lean of [-6, 0, 6]) {
+          ctx.beginPath();
+          ctx.moveTo(gx, h + 2);
+          ctx.quadraticCurveTo(gx + lean * 0.4, h - gh * 0.6, gx + lean, h - gh);
+          ctx.stroke();
+        }
+        if (i % 4 === 0) {
+          ctx.fillStyle = ["#ff8fab", "#ffd23f", "#c4b5fd", "#ffffff"][i % 4]!;
+          circle(ctx, gx + 8, h - gh - 3, 3.4);
+          ctx.fill();
+          ctx.fillStyle = "#fff7e0";
+          circle(ctx, gx + 8, h - gh - 3, 1.4);
+          ctx.fill();
+        }
+        if (i % 6 === 2) {
+          ctx.fillStyle = "rgba(148,163,196,0.8)";
+          ctx.beginPath();
+          ctx.ellipse(gx - 12, h - 5, 10, 6, 0, Math.PI, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "rgba(255,255,255,0.35)";
+          ctx.beginPath();
+          ctx.ellipse(gx - 15, h - 8, 4.5, 2.4, -0.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       // vignette / color grade
       const vig = ctx.createRadialGradient(w / 2, h * 0.46, h * 0.34, w / 2, h * 0.5, h * 0.95);
       vig.addColorStop(0, "rgba(8,4,28,0)");
-      vig.addColorStop(1, "rgba(8,4,28,0.42)");
+      vig.addColorStop(1, "rgba(8,4,28,0.38)");
       ctx.fillStyle = vig;
       ctx.fillRect(0, 0, w, h);
     });
@@ -4043,8 +4113,8 @@ class ArenaScene extends Phaser.Scene {
   ) {
     const w = this.scale.width;
     const h = this.scale.height;
-    const homeX = w * 0.74;
-    const homeY = h * 0.88;
+    const homeX = w * 0.73;
+    const homeY = h * 0.845;
     const big = boss || kind === "grammarBoss";
     const finish = () => {
       this.monBox.setPosition(homeX, homeY).setScale(1).setAngle(0).setAlpha(1);
@@ -4284,7 +4354,7 @@ class ArenaScene extends Phaser.Scene {
     this.lastEffectAt = Date.now();
     const w = this.scale.width;
     const petHome = { x: this.petBox.x, y: this.petBox.y };
-    const monHome = { x: w * 0.74, y: this.monBox.y };
+    const monHome = { x: w * 0.73, y: this.monBox.y };
     const sp = speciesById(this.petParams.species);
     const petAccent = parseInt(sp.colors.accent.replace("#", ""), 16);
     switch (type) {
