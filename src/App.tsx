@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookMarked, BookOpen, Check, ChevronLeft, ChevronRight, Copy, Crown, Download, Egg, Flame, GraduationCap, Heart, Home, Lightbulb, ListChecks, Lock, PawPrint, PenLine, Settings, Sparkles, Swords, Target, Trophy, Upload, Utensils, Volume2, X, Zap } from "lucide-react";
+import { BookMarked, BookOpen, Castle, Check, ChevronLeft, ChevronRight, Copy, Crown, Download, Egg, Flame, Gem, Gift, Heart, Home, Library, Lightbulb, ListChecks, Lock, PawPrint, PenLine, Settings, Sparkles, Star, Swords, Target, TentTree, Trophy, Upload, Utensils, Volume2, WandSparkles, X, Zap } from "lucide-react";
 import { Arena, PetPortrait, type ArenaEffect } from "./game/Arena";
 import { RARITY_META, SPECIES, speciesById } from "./game/species";
 import {
@@ -81,14 +81,11 @@ type View = "home" | "party" | "album" | "collection" | "settings";
 const HeartIcon = ({ filled, size = 22 }: { filled: boolean; size?: number }) => (
   <Heart size={size} fill={filled ? "var(--coral)" : "none"} color={filled ? "var(--coral)" : "var(--dim)"} aria-hidden="true" />
 );
-const FlameIcon = () => <Flame size={18} aria-hidden="true" />;
 const VolumeIcon = () => <Volume2 size={20} aria-hidden="true" />;
 const BulbIcon = () => <Lightbulb size={18} aria-hidden="true" />;
 const SwordIcon = () => <Swords size={20} aria-hidden="true" />;
 const BookIcon = () => <BookOpen size={20} aria-hidden="true" />;
 const HomeIcon = () => <Home size={20} aria-hidden="true" />;
-const GearIcon = () => <Settings size={20} aria-hidden="true" />;
-const SparkleIcon = () => <Sparkles size={18} aria-hidden="true" />;
 const PawIcon = () => <PawPrint size={20} aria-hidden="true" />;
 const CrownIcon = () => <Crown size={14} aria-hidden="true" />;
 const DownloadIcon = () => <Download size={18} aria-hidden="true" />;
@@ -353,29 +350,170 @@ export function App() {
     prevMonsterRef.current = currentMonster;
   }, [currentMonster, isGrammarBoss]);
 
+  // ---- game HUD derivations (display only; mechanics untouched) ----
+  const playerLevel = Math.floor(Math.sqrt(game.totalXp / 120)) + 1;
+  const levelFloorXp = (playerLevel - 1) * (playerLevel - 1) * 120;
+  const levelCeilXp = playerLevel * playerLevel * 120;
+  const levelProgress = Math.min(
+    Math.max((game.totalXp - levelFloorXp) / Math.max(levelCeilXp - levelFloorXp, 1), 0),
+    1,
+  );
+  const petSpeech = !pet.alive
+    ? "…"
+    : game.pendingMeal
+      ? "Thắng rồi! Cho cả đội ăn đi Anh!"
+      : fedToday
+        ? game.streak >= 3
+          ? `No bụng rồi! Chuỗi ${game.streak} ngày, giữ lửa nhé Anh!`
+          : "No bụng rồi, hôm nay giỏi lắm Anh!"
+        : hunger.daysSinceFed >= 3
+          ? "Đói quá… học nhanh rồi cho em ăn nhé Anh!"
+          : hunger.daysSinceFed >= 1
+            ? "Bụng em kêu rồi, vào trận kiếm bữa ăn thôi!"
+            : session.reviewWords.length > 0 && !session.reviewDone
+              ? "Quái từ cũ đang chờ ở đấu trường kìa Anh!"
+              : "Hôm nay học 10 từ mới, em sẵn sàng rồi!";
+  // Center raised battle button: jump straight into today's next part,
+  // resuming exactly where Anh left off (same rules as HomePanel).
+  const startAdventure = () => {
+    if (game.pendingMeal || (session.reviewDone && session.newDone)) {
+      setView("home");
+      return;
+    }
+    if (session.reviewWords.length > 0 && !session.reviewDone) {
+      const inProgress =
+        session.queue.length > 0 &&
+        session.queue.join(",") === session.reviewWords.join(",") &&
+        (session.index > 0 || session.sessionXp > 0 || session.missed.length > 0);
+      update((g) =>
+        inProgress
+          ? { ...g, session: { ...g.session, phase: "review" } }
+          : {
+              ...g,
+              session: { ...g.session, phase: "review", queue: g.session.reviewWords, index: 0, hearts: 5, missed: [], sessionXp: 0, attempt: 0, battleId: Date.now(), lastDropRollKey: null, formatStats: emptyFormatStats(), requeued: [], bossIndex: g.session.reviewWords.length - 1, hpStage: 0, combo: 0 },
+            },
+      );
+      return;
+    }
+    if (session.newDay !== null && !session.newDone) {
+      const inProgress =
+        session.queue.join(",") === wordsOfDayNames(session.newDay).join(",") &&
+        (session.learnSeen.length > 0 || session.grammarDone || session.index > 0 || session.sessionXp > 0);
+      update((g) => {
+        if (inProgress) {
+          const phase =
+            g.session.grammarBossDone || g.session.bossStage > 0
+              ? "grammarBoss"
+              : g.session.hpStage === 1
+                ? "newFree"
+                : g.session.learnSeen.length >= g.session.queue.length && g.session.queue.length > 0
+                  ? "newMc"
+                  : "newLearn";
+          return { ...g, session: { ...g.session, phase, learnReturn: null } };
+        }
+        const queue = g.session.newDay !== null ? wordsOfDayNames(g.session.newDay) : [];
+        return {
+          ...g,
+          session: {
+            ...g.session,
+            phase: "newLearn",
+            queue,
+            index: 0,
+            hearts: 5,
+            missed: [],
+            sessionXp: 0,
+            attempt: 0,
+            battleId: Date.now(),
+            lastDropRollKey: null,
+            formatStats: emptyFormatStats(),
+            requeued: [],
+            bossIndex: queue.length - 1,
+            learnIndex: 0,
+            learnSeen: [],
+            grammarDone: false,
+            grammarCorrect: null,
+            learnReturn: null,
+            hpStage: 0,
+            combo: 0,
+            bossStage: 0,
+            bossWrong: 0,
+            grammarBossDone: false,
+          },
+        };
+      });
+      return;
+    }
+    setView("home");
+  };
+
   return (
     <div className="game-shell mx-auto flex h-dvh-safe w-full max-w-xl flex-col text-[var(--text)]">
 
-      {/* Status bar */}
-      <header className="flex items-center gap-2 px-3.5 pt-2.5 pb-2" aria-label="Chỉ số của Anh">
-        <span className="stat-pill" aria-label={`Chuỗi học ${game.streak} ngày`}>
-          <span className="text-[var(--amber)]"><FlameIcon /></span>
-          {game.streak} <small>ngày</small>
+      {/* Game HUD: avatar + level ring + XP bar + currency pills */}
+      <header className={`game-hud ${inBattle ? "hud-compact" : ""}`} aria-label="Chỉ số của Anh">
+        <button
+          type="button"
+          className="hud-avatar"
+          aria-label={`${pet.name}, cấp người chơi ${playerLevel}, tổng ${game.totalXp} XP. Mở đội pet`}
+          onClick={() => {
+            if (session.phase === "home") setView("party");
+          }}
+          style={{ ["--ring" as string]: `${Math.round(levelProgress * 360)}deg` }}
+        >
+          <span className="hud-avatar-face">
+            <PetPortrait speciesId={pet.speciesId} stage={pet.stage} />
+          </span>
+          <span className="hud-level" aria-hidden="true">{playerLevel}</span>
+        </button>
+        <div className="hud-main">
+          <div className="hud-name-row">
+            <span className="hud-name">{pet.name}</span>
+            <span className="hud-stage">{STAGE_NAMES[pet.stage]}</span>
+          </div>
+          <div
+            className="hud-xp-track"
+            role="progressbar"
+            aria-valuenow={game.totalXp}
+            aria-valuemin={levelFloorXp}
+            aria-valuemax={levelCeilXp}
+            aria-label={`XP cấp ${playerLevel}: ${game.totalXp} trên ${levelCeilXp}`}
+          >
+            <span className="hud-xp-fill" style={{ width: `${Math.max(levelProgress * 100, 3)}%` }} />
+            <span className="hud-xp-text">{game.totalXp.toLocaleString("vi-VN")} XP</span>
+          </div>
+        </div>
+        <span className="hud-pill hud-pill-flame" aria-label={`Chuỗi học ${game.streak} ngày`}>
+          <Flame size={17} aria-hidden="true" />
+          {game.streak}
         </span>
-        <span className="stat-pill" aria-label={`Tổng ${game.totalXp} XP`}>
-          <span className="text-[#c4b5fd]"><SparkleIcon /></span>
-          {game.totalXp.toLocaleString("vi-VN")} <small>XP</small>
-        </span>
-        <span className="stat-pill ml-auto" aria-label={`Đã học ${game.learned.length} trên ${TOTAL_WORDS} từ`}>
-          <span className="text-[var(--teal)]"><BookIcon /></span>
-          {game.learned.length.toLocaleString("vi-VN")}/{TOTAL_WORDS.toLocaleString("vi-VN")} <small>từ</small>
-        </span>
+        <button
+          type="button"
+          className="hud-pill hud-pill-words"
+          aria-label={`Đã học ${game.learned.length} trên ${TOTAL_WORDS} từ. Mở từ đã học`}
+          onClick={() => {
+            if (session.phase === "home") setView("collection");
+          }}
+        >
+          <BookOpen size={16} aria-hidden="true" />
+          {game.learned.length.toLocaleString("vi-VN")}
+          <small>/{TOTAL_WORDS.toLocaleString("vi-VN")}</small>
+        </button>
+        <button
+          type="button"
+          className="hud-gear"
+          aria-label="Cài đặt"
+          onClick={() => {
+            if (session.phase === "home") setView("settings");
+          }}
+        >
+          <Settings size={19} aria-hidden="true" />
+        </button>
       </header>
 
       {/* Arena */}
       <div
-        className="arena-frame relative mx-3 shrink-0 overflow-hidden"
-        style={{ height: inBattle ? "27dvh" : "34dvh", minHeight: inBattle ? 178 : 218, maxHeight: inBattle ? 258 : 318 }}
+        className={`arena-frame relative mx-2.5 shrink-0 overflow-hidden ${isGrammarBoss ? "arena-boss" : ""} ${session.phase === "home" ? "arena-home" : ""}`}
+        style={{ height: inBattle ? "28.5dvh" : "39dvh", minHeight: inBattle ? 190 : 248, maxHeight: inBattle ? 272 : 356 }}
       >
         <Arena
           petSpecies={pet.speciesId}
@@ -398,9 +536,24 @@ export function App() {
           </div>
         )}
         {session.phase === "home" && pet.alive && (
-          <div className="arena-overlay top-2.5 left-2.5">
-            <span className="text-[var(--amber)]"><Utensils size={15} aria-hidden="true" /></span>
-            {fedToday ? "Đã ăn hôm nay" : hunger.label}
+          <>
+            <div className="arena-overlay top-2.5 left-2.5">
+              <span className="text-[var(--amber)]"><Utensils size={15} aria-hidden="true" /></span>
+              {fedToday ? "Đã ăn hôm nay" : hunger.label}
+            </div>
+            <div className="pet-speech" role="status" aria-label={`${pet.name} nói: ${petSpeech}`}>
+              {petSpeech}
+            </div>
+            <div className="arena-fireflies" aria-hidden="true">
+              {Array.from({ length: 10 }).map((_, i) => (
+                <span key={i} className={`firefly firefly-${i + 1}`} />
+              ))}
+            </div>
+          </>
+        )}
+        {isGrammarBoss && session.phase === "grammarBoss" && (
+          <div className="boss-banner" aria-hidden="true">
+            <Crown size={16} aria-hidden="true" /> TRÙM CUỐI NGỮ PHÁP <Crown size={16} aria-hidden="true" />
           </div>
         )}
         {currentMonster && (
@@ -431,14 +584,17 @@ export function App() {
             })}
           </div>
         )}
-        <div className={`arena-overlay bottom-2.5 left-2.5 ${inBattle ? "!max-w-[54%]" : "!max-w-[90%]"}`}>
+        <div className={`arena-overlay pet-nameplate bottom-2.5 left-2.5 ${inBattle ? "!max-w-[54%]" : "!max-w-[90%]"}`}>
+          <span className="nameplate-level" aria-hidden="true">{pet.stage + 1}</span>
           <PawIcon />
-          <span className={inBattle ? "min-w-0 truncate" : "min-w-0 leading-tight"}>
-            {pet.name} · {petSpecies.name} · {STAGE_NAMES[pet.stage]}
-            {companions.length > 0 ? ` + ${companions.map((c) => c.name).join(", ")}` : ""}
+          <span className="min-w-0 leading-tight">
+            {inBattle
+              ? `${pet.name} · ${STAGE_NAMES[pet.stage]}`
+              : `${pet.name} · ${petSpecies.name} · ${STAGE_NAMES[pet.stage]}`}
+            {!inBattle && companions.length > 0 ? ` + ${companions.map((c) => c.name).join(", ")}` : ""}
             {pet.generation > 1 ? ` · đời ${pet.generation}` : ""}
           </span>
-          <RarityBadge speciesId={pet.speciesId} />
+          {!inBattle && <RarityBadge speciesId={pet.speciesId} />}
         </div>
         {celebration && (
           <CelebrationBanner
@@ -455,7 +611,10 @@ export function App() {
           <div className="arena-overlay combo-meter right-2.5 bottom-2.5 flex-col !items-stretch !gap-1 !rounded-2xl" aria-label={`Trận này được ${session.sessionXp} XP, combo ${session.combo}`}>
             <span className="flex items-center justify-between gap-3">
               <span className="inline-flex items-center gap-1 text-[var(--amber)]"><Zap size={14} aria-hidden="true" /> +{session.sessionXp} XP</span>
-              <span>{session.combo >= 3 ? `COMBO x${session.combo}` : `Combo ${session.combo}/3`}</span>
+              <span className={session.combo >= 3 ? "combo-hot" : ""}>
+                <Flame size={14} aria-hidden="true" className="mr-0.5 inline -translate-y-px" />
+                {session.combo >= 3 ? `COMBO x${session.combo}` : `Combo ${session.combo}/3`}
+              </span>
             </span>
             <span className="combo-track" aria-hidden="true">
               <span className="combo-fill block" style={{ width: `${Math.min((session.combo / 5) * 100, 100)}%` }} />
@@ -603,31 +762,69 @@ export function App() {
         )}
       </main>
 
-      {/* Bottom tabs (home area only) */}
+      {/* Bottom game tab bar: chunky tabs + raised center battle button */}
       {session.phase === "home" && pet.alive && (
         <nav className="bottom-nav pb-safe-or-2" aria-label="Điều hướng chính">
           <div className="bottom-nav-inner">
-            {(
-              [
-                ["home", "Trang chủ", <HomeIcon key="h" />],
-                ["party", "Đội pet", <PawIcon key="p" />],
-                ["album", "Album", <EggIcon key="e" />],
-                ["collection", "Từ đã học", <BookIcon key="b" />],
-                ["settings", "Cài đặt", <GearIcon key="g" />],
-              ] as Array<[View, string, React.ReactNode]>
-            ).map(([key, label, icon]) => (
-              <button
-                key={key}
-                type="button"
-                aria-label={label}
-                aria-current={view === key ? "page" : undefined}
-                onClick={() => setView(key)}
-                className={`nav-item ${view === key ? "active" : ""}`}
-              >
-                {icon}
-                {label}
-              </button>
-            ))}
+            <button
+              type="button"
+              aria-label="Trang chủ"
+              aria-current={view === "home" ? "page" : undefined}
+              onClick={() => setView("home")}
+              className={`nav-item ${view === "home" ? "active" : ""}`}
+            >
+              <HomeIcon />
+              Trang chủ
+            </button>
+            <button
+              type="button"
+              aria-label="Đội pet"
+              aria-current={view === "party" ? "page" : undefined}
+              onClick={() => setView("party")}
+              className={`nav-item ${view === "party" ? "active" : ""}`}
+            >
+              <PawIcon />
+              Đội pet
+            </button>
+            <button
+              type="button"
+              aria-label={
+                game.pendingMeal
+                  ? "Vào trận: cho cả đội ăn bữa thưởng ở trang chủ"
+                  : session.reviewWords.length > 0 && !session.reviewDone
+                    ? "Vào trận ôn luyện"
+                    : session.newDay !== null && !session.newDone
+                      ? "Vào trận: học bài hôm nay"
+                      : "Vào trận: nhiệm vụ hôm nay đã xong"
+              }
+              onClick={startAdventure}
+              className="nav-battle"
+            >
+              <span className="nav-battle-orb">
+                <Swords size={27} aria-hidden="true" />
+              </span>
+              <span className="nav-battle-label">Vào trận</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Album"
+              aria-current={view === "album" ? "page" : undefined}
+              onClick={() => setView("album")}
+              className={`nav-item ${view === "album" ? "active" : ""}`}
+            >
+              <EggIcon />
+              Album
+            </button>
+            <button
+              type="button"
+              aria-label="Từ đã học"
+              aria-current={view === "collection" ? "page" : undefined}
+              onClick={() => setView("collection")}
+              className={`nav-item ${view === "collection" ? "active" : ""}`}
+            >
+              <BookIcon />
+              Từ đã học
+            </button>
           </div>
         </nav>
       )}
@@ -755,8 +952,8 @@ function SpeakButton({ entry, game, big = false }: { entry: WordEntry; game: Gam
           );
           setBusy(false);
         }}
-        className={`speak-btn inline-flex items-center justify-center gap-2 rounded-full font-extrabold text-white disabled:opacity-60 ${
-          big ? "min-h-[3.35rem] px-6 py-3 text-base" : "min-h-11 px-4 py-2 text-sm"
+        className={`speak-btn ${big ? "audio-orb" : ""} inline-flex items-center justify-center gap-2 rounded-full font-extrabold text-white disabled:opacity-60 ${
+          big ? "min-h-[3.6rem] px-7 py-3 text-base" : "min-h-12 px-4 py-2 text-sm"
         }`}
       >
         <VolumeIcon /> {busy ? "Đang phát…" : "Nghe phát âm"}
@@ -767,8 +964,14 @@ function SpeakButton({ entry, game, big = false }: { entry: WordEntry; game: Gam
 }
 
 function WordCard({ entry, game }: { entry: WordEntry; game: GameState }) {
+  const frameTone =
+    entry.level === "B2" ? "legendary" : entry.level === "B1" ? "epic" : entry.level === "A2" ? "rare" : "common";
   return (
-    <article className="word-card pop-in glass-panel p-5 pt-6" aria-label={`Thẻ từ ${entry.word}`}>
+    <article className={`word-card collectible-card frame-${frameTone} pop-in glass-panel p-5 pt-6`} aria-label={`Thẻ từ ${entry.word}`}>
+      <span className="card-gem card-gem-tl" aria-hidden="true"><Gem size={15} aria-hidden="true" /></span>
+      <span className="card-gem card-gem-tr" aria-hidden="true"><Gem size={15} aria-hidden="true" /></span>
+      <span className="card-gem card-gem-bl" aria-hidden="true"><Gem size={15} aria-hidden="true" /></span>
+      <span className="card-gem card-gem-br" aria-hidden="true"><Gem size={15} aria-hidden="true" /></span>
       <div className="flex flex-wrap items-center gap-2">
         <span className="chip border-teal-300/40 bg-teal-400/15 text-teal-100">
           <BookOpen size={14} aria-hidden="true" /> {entry.category === "it" ? "IT / công việc" : "Từ chung"}
@@ -975,11 +1178,11 @@ function HomePanel({
   const synthesisDone = freeDone;
   const bossDone = session.newDone || session.grammarBossDone;
   const missionSteps = [
-    { label: "Học 1 lượt", icon: <BookOpen size={18} aria-hidden="true" />, done: learnDone },
-    { label: "Trắc nghiệm", icon: <ListChecks size={18} aria-hidden="true" />, done: mcDone },
-    { label: "Tự luận", icon: <PenLine size={18} aria-hidden="true" />, done: freeDone },
-    { label: "Tổng hợp", icon: <GraduationCap size={19} aria-hidden="true" />, done: synthesisDone },
-    { label: "Trùm", icon: <Crown size={18} aria-hidden="true" />, done: bossDone },
+    { label: "Học 1 lượt", place: "Trại học", icon: <TentTree size={21} aria-hidden="true" />, done: learnDone },
+    { label: "Trắc nghiệm", place: "Đấu trường", icon: <Swords size={21} aria-hidden="true" />, done: mcDone },
+    { label: "Tự luận", place: "Tháp phép", icon: <WandSparkles size={21} aria-hidden="true" />, done: freeDone },
+    { label: "Tổng hợp", place: "Thư viện", icon: <Library size={21} aria-hidden="true" />, done: synthesisDone },
+    { label: "Trùm", place: "Lâu đài trùm", icon: <Castle size={21} aria-hidden="true" />, done: bossDone },
   ];
   const currentStep = session.newDay === null ? -1 : missionSteps.findIndex((step) => !step.done);
 
@@ -1014,20 +1217,33 @@ function HomePanel({
           </span>
         </div>
 
-        <ol className="mission-steps mt-5" aria-label="Năm chặng của bài học từ mới">
+        <ol className="adventure-map mt-4" aria-label="Bản đồ phiêu lưu: năm chặng của bài học từ mới">
           {missionSteps.map((step, index) => {
             const state = step.done ? "done" : index === currentStep ? "current" : "locked";
             return (
               <li
                 key={step.label}
-                className={`mission-step ${state}`}
+                className={`map-node map-node-${index + 1} ${state}`}
                 aria-current={state === "current" ? "step" : undefined}
-                aria-label={`${step.label}: ${step.done ? "đã xong" : state === "current" ? "đang tới lượt" : "chưa mở"}`}
+                aria-label={`${step.place} · ${step.label}: ${step.done ? "đã xong" : state === "current" ? "đang tới lượt" : "chưa mở"}`}
               >
-                <span className="mission-step-icon">
-                  {step.done ? <CheckIcon size={19} /> : state === "locked" ? <LockIcon /> : step.icon}
+                <span className="map-node-orb">
+                  {step.done ? <CheckIcon size={22} /> : state === "locked" ? <LockIcon /> : step.icon}
+                  {state === "current" && (
+                    <span className="map-pet-marker" aria-hidden="true">
+                      <PawPrint size={13} aria-hidden="true" />
+                    </span>
+                  )}
+                  {step.done && (
+                    <span className="map-node-star" aria-hidden="true">
+                      <Star size={12} fill="currentColor" aria-hidden="true" />
+                    </span>
+                  )}
                 </span>
-                <span>{step.label}</span>
+                <span className="map-node-label">
+                  <strong>{step.place}</strong>
+                  <small>{step.label}</small>
+                </span>
               </li>
             );
           })}
@@ -1054,7 +1270,7 @@ function HomePanel({
             </div>
             {!session.reviewDone && session.reviewWords.length > 0 && (
               <button type="button" onClick={startReview} className="cta cta-coral mt-3">
-                <SwordIcon /> {reviewInProgress ? "Tiếp tục ôn luyện" : "Vào đấu trường ôn luyện"}
+                <SwordIcon /> {reviewInProgress ? "ĐÁNH TIẾP!" : "VÀO TRẬN ÔN LUYỆN!"}
                 <ChevronRight size={21} aria-hidden="true" />
               </button>
             )}
@@ -1087,7 +1303,7 @@ function HomePanel({
             </div>
             {!session.newDone && session.newDay !== null && (
               <button type="button" onClick={startNew} className="cta cta-study mt-3">
-                <BookIcon /> {newInProgress ? "Tiếp tục bài học hôm nay" : "Học 10 từ mới trước"}
+                <BookIcon /> {newInProgress ? "HỌC TIẾP!" : "BẮT ĐẦU HỌC 10 TỪ MỚI!"}
                 <ChevronRight size={21} aria-hidden="true" />
               </button>
             )}
@@ -1925,20 +2141,24 @@ function BattlePanel({
           className="answer-input min-h-[3.85rem] px-4 py-3.5 text-[1.35rem] font-extrabold"
         />
       )}
-      <div className="submit-bar">
+      <div className="submit-bar spell-bar">
+        <span className="spell-wand" aria-hidden="true">
+          <WandSparkles size={19} aria-hidden="true" />
+        </span>
         <span className="min-w-0 flex-1 text-sm font-semibold text-[var(--dim)]">
           {question.type === "sentence"
             ? `${typed.trim() ? typed.trim().split(/\s+/).length : 0}/5 từ tối thiểu`
             : typed.trim()
-              ? "Sẵn sàng tung đòn"
-              : "Gõ đáp án rồi bấm Đánh"}
+              ? "Phép đã sẵn sàng!"
+              : "Gõ đáp án để niệm phép"}
         </span>
         <button
           type="submit"
           disabled={!!feedback || !typed.trim()}
+          aria-label="Tung đòn tự luận"
           className="cta cta-free !w-auto min-w-[8.5rem] shrink-0 !px-6 disabled:opacity-40"
         >
-          <SwordIcon /> Đánh!
+          <WandSparkles size={20} aria-hidden="true" /> Tung đòn!
         </button>
       </div>
     </form>
@@ -3202,16 +3422,36 @@ function CompletePanel({
 }) {
   const mc = game.session.formatStats.mc;
   const free = game.session.formatStats.free;
+  const totalSeen = mc.seen + free.seen;
+  const accuracy = totalSeen > 0 ? (mc.correct + free.correct) / totalSeen : 1;
+  const stars = accuracy >= 0.95 ? 3 : accuracy >= 0.8 ? 2 : 1;
   return (
     <div className="panel-in space-y-3">
-      <section className="celebration-card glass-panel panel-accent accent-free pop-in p-5 pt-7 text-center" aria-label="Hoàn thành nhiệm vụ hôm nay">
-        <span className="icon-tile amber mx-auto !flex !h-[4.25rem] !w-[4.25rem] !rounded-[24px]">
-          <Trophy size={34} aria-hidden="true" />
-        </span>
-        <p className="section-kicker mt-4 justify-center !text-amber-200">Nhiệm vụ hôm nay · Hoàn thành</p>
-        <h2 className="mt-1 font-[family-name:var(--font-display)] text-[2rem] leading-tight font-extrabold">
-          Cả đội thắng rồi!
+      <section className="celebration-card victory-card glass-panel panel-accent accent-free pop-in p-5 pt-7 text-center" aria-label="Hoàn thành nhiệm vụ hôm nay">
+        <div className="victory-stars" role="img" aria-label={`Đạt ${stars} trên 3 sao, độ chính xác ${Math.round(accuracy * 100)} phần trăm`}>
+          {[0, 1, 2].map((i) => (
+            <Star
+              key={i}
+              size={i === 1 ? 52 : 40}
+              aria-hidden="true"
+              className={`victory-star ${i < stars ? "earned" : "missed"} ${i === 1 ? "victory-star-center" : ""}`}
+              fill={i < stars ? "currentColor" : "none"}
+            />
+          ))}
+        </div>
+        <div className="reward-chest" aria-hidden="true">
+          <Gift size={44} aria-hidden="true" />
+          <span className="chest-spark chest-spark-1"><Sparkles size={17} aria-hidden="true" /></span>
+          <span className="chest-spark chest-spark-2"><Sparkles size={13} aria-hidden="true" /></span>
+          <span className="chest-spark chest-spark-3"><Star size={14} fill="currentColor" aria-hidden="true" /></span>
+        </div>
+        <p className="section-kicker mt-3 justify-center !text-amber-200">Nhiệm vụ hôm nay · Hoàn thành</p>
+        <h2 className="victory-title mt-1 font-[family-name:var(--font-display)] text-[2.2rem] leading-tight font-extrabold">
+          CHIẾN THẮNG!
         </h2>
+        <p className="mt-1 font-[family-name:var(--font-display)] text-lg font-bold text-[#fde68a]">
+          Cả đội thắng rồi — mở rương thưởng thôi!
+        </p>
         <p className="mx-auto mt-2 max-w-md text-[15px] leading-relaxed text-[var(--dim)]">
           Ôn luyện và từ mới đều xong. Cả đội {partyPets(game).length} pet đã nhận được một bữa ăn thưởng
           chung — cho ăn để cả đội cùng lớn, reset đồng hồ đói
@@ -3393,7 +3633,7 @@ function PartyPanel({
     return (
       <article
         key={member.id}
-        className={`glass-panel p-4 ${isMain ? "pet-card-main" : ""}`}
+        className={`glass-panel pet-collection-card rarity-frame-${species.rarity} p-4 ${isMain ? "pet-card-main" : ""}`}
         aria-label={`${member.name}, ${species.name}, ${inParty ? "trong đội" : "trong hộp"}${isMain ? ", pet chính" : ""}`}
       >
         <div className="flex items-center gap-3">
@@ -3729,7 +3969,7 @@ function AlbumPanel({ game }: { game: GameState }) {
                     }
                   : undefined
               }
-              className={`album-tile glass-panel relative flex min-h-[10.5rem] flex-col items-center px-1.5 pt-2.5 pb-2.5 ${
+              className={`album-tile rarity-frame-${species.rarity} ${discovered ? "" : "album-locked"} glass-panel relative flex min-h-[10.5rem] flex-col items-center px-1.5 pt-2.5 pb-2.5 ${
                 isCurrent ? "ring-[3px] ring-[var(--amber)]" : selectedId === species.id ? "ring-2 ring-[var(--accent)]" : ""
               }`}
             >

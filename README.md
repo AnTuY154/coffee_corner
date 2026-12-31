@@ -13,11 +13,15 @@ chính/đổi chỗ trong tab Đội pet).
 
 - **Phaser** vẽ đấu trường, pet và 36 kiểu quái (cuối mỗi phần là Boss).
 - **React + Tailwind CSS** cho câu hỏi, nút bấm và nhập chữ.
-- **Giao diện game đêm/kính mờ** tối ưu điện thoại: đấu trường pet lớn,
-  thẻ nhiệm vụ hôm nay với checklist 5 chặng, màu theo giai đoạn
-  (học teal · trắc nghiệm violet · tự luận amber · trùm rose/gold),
-  đáp án thẻ lớn, sổ tay ngữ pháp trong câu tự luận, thanh điều hướng
-  nổi có safe-area và tôn trọng `prefers-reduced-motion`.
+- **Giao diện game mobile** kiểu Duolingo × Pokémon × idle pet: HUD avatar
+  vòng cấp + thanh XP + pill chuỗi/từ, sân khấu pet có đom đóm và bong
+  bóng thoại, bản đồ phiêu lưu 5 chặng (Trại học → Đấu trường → Tháp phép
+  → Thư viện → Lâu đài trùm), nút 3D chunky lún khi bấm, nút "Vào trận"
+  nổi giữa thanh tab, battle kiểu RPG (hộp thoại viền vàng, ngọc chữ cái,
+  thanh niệm phép), thẻ học sưu tầm khung theo cấp độ, sổ tay ngữ pháp
+  sách phép giấy da, màn chiến thắng sao + rương thưởng, album khung độ
+  hiếm; màu theo giai đoạn (học teal · trắc nghiệm violet · tự luận amber
+  · trùm rose/gold), safe-area và tôn trọng `prefers-reduced-motion`.
 - **PWA**: cài lên màn hình chính, mở offline sau lần tải đầu tiên.
 - **Không database, không server.** Toàn bộ tiến độ (loài pet, album, XP,
   từ đã học, chuỗi ngày, cài đặt giọng đọc) lưu trong `localStorage` của
