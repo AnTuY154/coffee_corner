@@ -1,6 +1,11 @@
 import { TOTAL_DAYS, wordByName, wordsOfDayNames, type WordEntry } from "./words";
 import { SPECIES, rollSpecies } from "./species";
 import type { GrammarLesson } from "./grammar";
+import {
+  grammarFixQuestion,
+  grammarFreeQuestion,
+  type GrammarFreeQuestion,
+} from "./grammar-questions";
 
 export type Phase =
   | "home"
@@ -527,8 +532,10 @@ export type QuestionType =
   | "listenWrite" // hear word -> type it
   | "fillWrite" // blank in example -> type missing word
   | "collocationWrite" // blank in collocation -> type missing word
-  | "grammarFill" // grammar boss HP2: typed fill of the lesson exercise
-  | "sentence"; // write your own sentence using the word
+  | "grammarFill" // legacy: typed fill of the lesson exercise (no longer generated)
+  | "grammarFree" // tự luận: blank is the GRAMMAR form, today's word is context
+  | "grammarFix" // tự luận: error correction, type the corrected grammar form
+  | "sentence"; // legacy write-your-own-sentence (no longer generated)
 
 export interface Question {
   type: QuestionType;
@@ -536,12 +543,14 @@ export interface Question {
   entry: WordEntry;
   options: string[]; // empty for tự luận
   answer: string;
-  xp: number; // XP for a fully correct answer (boss / sentence pay more)
+  xp: number; // XP for a fully correct answer (boss pays more)
   isBoss: boolean;
+  /** Grammar-forcing tự luận payload (grammarFree / grammarFix). */
+  grammar?: GrammarFreeQuestion & { wrongSentence?: string };
 }
 
 export const MC_TYPES: QuestionType[] = ["meaning", "reverse", "fill", "collocation", "listenChoose"];
-export const FREE_TYPES: QuestionType[] = ["translate", "listenWrite", "fillWrite", "collocationWrite", "grammarFill", "sentence"];
+export const FREE_TYPES: QuestionType[] = ["translate", "listenWrite", "fillWrite", "collocationWrite", "grammarFill", "grammarFree", "grammarFix", "sentence"];
 
 export function formatOfType(type: QuestionType): QuestionFormat {
   return FREE_TYPES.includes(type) ? "free" : "mc";
@@ -565,8 +574,9 @@ export function questionTypeFor(
   const bossAt = bossIndex !== undefined && bossIndex >= 0 ? bossIndex : queueLength - 1;
   const isBoss = queueLength > 1 && index === bossAt;
   if (isBoss) {
-    const bossTypes: QuestionType[] = ["sentence", "translate", "listenWrite", "fillWrite"];
-    return bossTypes[attempt % bossTypes.length] ?? "sentence";
+    // Review Boss: error correction on today's grammar lesson; retries
+    // alternate with a grammar-form fill so the revealed answer differs.
+    return attempt % 2 === 0 ? "grammarFix" : "grammarFree";
   }
   // Review order: the whole trắc nghiệm block first, then the whole
   // tự luận block (weak words already sit later via requeue).
@@ -574,10 +584,12 @@ export function questionTypeFor(
   const free = index >= mcCount;
   void stat;
   const ordinal = free ? index - mcCount : index;
-  const types = free
-    ? (["fillWrite", "translate", "listenWrite", "collocationWrite"] as QuestionType[])
-    : MC_TYPES;
-  return types[(ordinal + attempt) % types.length] ?? types[0]!;
+  if (free) {
+    // Every review tự luận question forces today's grammar form; the
+    // reviewed word is the sentence context, never the blank.
+    return "grammarFree";
+  }
+  return MC_TYPES[(ordinal + attempt) % MC_TYPES.length] ?? "meaning";
 }
 
 /**
@@ -598,18 +610,24 @@ export function newBattleQuestionType(
     // Trắc nghiệm block: every monster's first HP, in sequence.
     return MC_TYPES[(index + attempt) % MC_TYPES.length] ?? "meaning";
   }
-  // Tự luận block: typed fill-blank in a sentence (grammar theory is
-  // embedded in the question card); retries vary the blank's context.
-  const fillTypes: QuestionType[] = ["fillWrite", "collocationWrite", "fillWrite", "translate"];
-  return fillTypes[attempt % fillTypes.length] ?? "fillWrite";
+  // Tự luận block: the blank is the GRAMMAR form of today's lesson and
+  // today's word is the sentence context; retries rotate the pattern
+  // (different subject / time marker / answer).
+  void index;
+  void attempt;
+  return "grammarFree";
 }
 
-/** Grammar final boss: HP1 MC grammar, HP2 typed grammar fill, HP3 sentence. */
+/**
+ * Grammar final boss: HP1 MC grammar, HP2 grammar-form fill (today's
+ * word as context), HP3 error correction typed against accepted
+ * variants. Retries rotate pattern / correction so a revealed answer
+ * is never simply re-asked.
+ */
 export function grammarBossQuestionType(bossStage: number, attempt: number): QuestionType {
   if (bossStage === 0) return "grammarMc";
-  if (bossStage === 1) return attempt % 2 === 0 ? "grammarFill" : "fillWrite";
-  const types: QuestionType[] = ["sentence", "grammarFill", "sentence"];
-  return types[attempt % types.length] ?? "sentence";
+  if (bossStage === 1) return "grammarFree";
+  return attempt % 2 === 0 ? "grammarFix" : "grammarFree";
 }
 
 function distractors(entry: WordEntry, pool: WordEntry[], count: number): WordEntry[] {
@@ -634,6 +652,7 @@ export function makeQuestion(
   isBoss = false,
   grammarLesson?: GrammarLesson | null,
   attempt = 0,
+  seed = 0,
 ): Question {
   const format = formatOfType(type);
   const xp =
@@ -663,6 +682,18 @@ export function makeQuestion(
   }
   if (type === "grammarFill" && grammarLesson) {
     return { type, format, entry, options: [], answer: grammarLesson.fill.answer, xp, isBoss };
+  }
+  if ((type === "grammarFree" || type === "grammarFix") && grammarLesson) {
+    const grammar =
+      type === "grammarFix"
+        ? grammarFixQuestion(grammarLesson, entry.word)
+        : grammarFreeQuestion(grammarLesson, entry.word, seed + attempt * 7);
+    return {
+      type, format, entry, options: [],
+      answer: grammar.answer,
+      xp: type === "grammarFix" ? 16 + (isBoss ? 6 : 0) : xp,
+      isBoss, grammar,
+    };
   }
   if (format === "free") {
     return { type, format, entry, options: [], answer: entry.word, xp, isBoss };

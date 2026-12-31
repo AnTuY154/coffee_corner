@@ -43,10 +43,8 @@ import {
   todayBangkok,
   blankOut,
   emptyFormatStats,
-  gradeSentence,
   gradeWordAnswer,
   grammarBossQuestionType,
-  matchedVariant,
   newBattleQuestionType,
   type EggItem,
   type GameState,
@@ -60,12 +58,10 @@ import {
   grammarCue,
   grammarForDay,
   grammarNoteForWord,
-  gradeGrammarFill,
-  loadGrammar,
-  normalizeGrammarAnswer,
-  theoryAspect,
-  type GrammarLesson,
+  loadGrammar, theoryAspect,
+  type GrammarLesson
 } from "./game/grammar";
+import { gradeGrammarAnswer } from "./game/grammar-questions";
 import { playSfx, setSfxMuted, type SfxName } from "./game/sfx";
 import { englishVoices, prefetchAudio, previewVoice, speakSentence, speakWord } from "./game/pronunciation";
 import {
@@ -1141,7 +1137,7 @@ function HomePanel({
               <p className="text-sm text-[var(--dim)]">
                 {session.reviewWords.length === 0
                   ? "Ngày đầu chưa có từ cũ để ôn — vào thẳng phần từ mới nhé."
-                  : `${session.reviewWords.length} quái từ cũ (10 từ buổi trước + ${Math.max(session.reviewWords.length - 10, 0)} từ ngẫu nhiên, ưu tiên từ hay sai). Đánh trắc nghiệm hết một lượt rồi mới quay sang tự luận (mỗi câu tự luận kèm lý thuyết ngữ pháp), Boss cuối là tự luận đặt câu. Sai 1 câu mất 1 tim, có 5 tim.`}
+                  : `${session.reviewWords.length} quái từ cũ (10 từ buổi trước + ${Math.max(session.reviewWords.length - 10, 0)} từ ngẫu nhiên, ưu tiên từ hay sai). Đánh trắc nghiệm hết một lượt rồi mới quay sang tự luận — mỗi câu tự luận chỗ trống là dạng ngữ pháp của bài hôm nay (từ ôn chỉ làm ngữ cảnh), Boss cuối là tự luận sửa lỗi ngữ pháp. Sai 1 câu mất 1 tim, có 5 tim.`}
               </p>
             </div>
             {session.reviewDone && session.reviewWords.length > 0 && (
@@ -1162,7 +1158,7 @@ function HomePanel({
               <p className="text-sm text-[var(--dim)]">
                 {session.newDay === null
                   ? `Anh đã chinh phục hết ${TOTAL_WORDS.toLocaleString("vi-VN")} từ rồi! Ôn luyện mỗi ngày để giữ pet khỏe và nhớ lâu.`
-                  : `7 từ chung + 3 từ IT: ${newWords.join(", ")}. Học 1 lượt cả 10 từ, rồi đánh trắc nghiệm hết 10 quái (mỗi quái vỡ 1/2 máu), quay lại tự luận với cả đàn quái bị thương — mỗi câu lồng lý thuyết ngữ pháp — và cuối cùng học bài tổng hợp để đấu trùm cuối ngữ pháp 3 máu.`}
+                  : `7 từ chung + 3 từ IT: ${newWords.join(", ")}. Học 1 lượt cả 10 từ, rồi đánh trắc nghiệm hết 10 quái (mỗi quái vỡ 1/2 máu), quay lại tự luận với cả đàn quái bị thương — mỗi câu chỗ trống là dạng ngữ pháp phải điền, từ hôm nay chỉ làm ngữ cảnh — và cuối cùng học bài tổng hợp để đấu trùm cuối ngữ pháp 3 máu.`}
               </p>
             </div>
             {session.newDone && session.newDay !== null && (
@@ -1271,6 +1267,8 @@ const QUESTION_LABELS: Record<Question["type"], string> = {
   listenChoose: "Nghe rồi chọn từ",
   grammarMc: "Trắc nghiệm ngữ pháp hôm nay",
   grammarFill: "Tự luận ngữ pháp · điền chỗ trống",
+  grammarFree: "Tự luận · điền dạng ngữ pháp",
+  grammarFix: "Tự luận · sửa lỗi ngữ pháp",
   translate: "Dịch Việt → Anh (gõ từ)",
   listenWrite: "Nghe → viết lại từ",
   fillWrite: "Điền vào chỗ trống trong câu (tự luận)",
@@ -1278,22 +1276,43 @@ const QUESTION_LABELS: Record<Question["type"], string> = {
   sentence: "Đặt câu của Anh (tự luận)",
 };
 
-/** Sentence with the grammar cue word highlighted. */
-function CueSentence({ sentence, marker }: { sentence: string; marker: string | null }) {
-  if (!marker) return <>{sentence}</>;
-  const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const parts = sentence.split(new RegExp(`(\\b${escaped}\\b)`, "i"));
+/**
+ * Sentence with the grammar cue highlighted (amber) and today's
+ * context word underlined in accent — the blank is the grammar form,
+ * the word is only context.
+ */
+function CueSentence({
+  sentence,
+  marker,
+  contextWord,
+}: {
+  sentence: string;
+  marker: string | null;
+  contextWord?: string;
+}) {
+  const highlights: Array<{ text: string; kind: "cue" | "word" }> = [];
+  if (marker) highlights.push({ text: marker, kind: "cue" });
+  if (contextWord) highlights.push({ text: `“${contextWord}”`, kind: "word" });
+  if (highlights.length === 0) return <>{sentence}</>;
+  const pattern = highlights
+    .map((h) => h.text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  const parts = sentence.split(new RegExp(`(${pattern})`, "i"));
   return (
     <>
-      {parts.map((part, i) =>
-        part.toLowerCase() === marker.toLowerCase() ? (
+      {parts.map((part, i) => {
+        const hit = highlights.find((h) => h.text.toLowerCase() === part.toLowerCase());
+        if (!hit) return <span key={i}>{part}</span>;
+        return hit.kind === "cue" ? (
           <mark key={i} className="rounded bg-[var(--amber)] px-1 text-[#4a2c00]">
             {part}
           </mark>
         ) : (
-          <span key={i}>{part}</span>
-        ),
-      )}
+          <span key={i} className="text-[var(--accent)] underline decoration-2 underline-offset-4">
+            {part}
+          </span>
+        );
+      })}
     </>
   );
 }
@@ -1350,8 +1369,14 @@ function BattlePanel({
         : kind === "newMc" || kind === "newFree"
           ? newBattleQuestionType(false, hpStage, session.index, session.attempt)
           : questionTypeFor("review", session.index, session.attempt, session.queue.length, game.stats[word], bossAt);
-    if ((type === "grammarMc" || type === "grammarFill") && !grammarLesson) type = "fillWrite";
-    return makeQuestion(entry, type, pool, isBoss, grammarLesson, session.attempt);
+    if (
+      (type === "grammarMc" || type === "grammarFill" || type === "grammarFree" || type === "grammarFix") &&
+      !grammarLesson
+    ) type = "fillWrite";
+    return makeQuestion(
+      entry, type, pool, isBoss, grammarLesson, session.attempt,
+      session.index + session.bossStage * 3,
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entry, kind, session.index, session.attempt, session.bossStage, pool, isBoss, hpStage, grammarLesson]);
   const segmentXp =
@@ -1401,7 +1426,12 @@ function BattlePanel({
       };
       const format = question.format;
       // Grammar questions count toward format accuracy, not the word's stat.
-      if (question.type === "grammarMc" || question.type === "grammarFill") {
+      if (
+        question.type === "grammarMc" ||
+        question.type === "grammarFill" ||
+        question.type === "grammarFix" ||
+        (kind === "boss" && question.type === "grammarFree")
+      ) {
         return {
           ...g,
           session: {
@@ -1519,34 +1549,23 @@ function BattlePanel({
     let note: string | null = null;
     if (question.format === "mc") {
       grade = value === question.answer ? "correct" : "wrong";
-    } else if (question.type === "sentence") {
-      const result = gradeSentence(value, entry);
-      grade = result.ok ? "correct" : "wrong";
-      problems = result.problems;
-      note = result.notes.length > 0 ? result.notes.join(" ") : null;
-      if (result.ok && grammarLesson) {
-        note = `${note ? `${note} ` : ""}Câu này dùng từ “${entry.word}” — đối chiếu cấu trúc “${grammarLesson.titleVi}” (${grammarLesson.formula}) để tự soát ngữ pháp nhé.`;
+    } else if (question.grammar) {
+      // Tự luận ngữ pháp: blank is the grammar form, graded against the
+      // accepted variants (contractions expanded both ways).
+      grade = gradeGrammarAnswer(value, question.grammar) ? "correct" : "wrong";
+      if (grade === "correct") {
+        note = `${question.grammar.reasonVi} Lỗi hay mắc là “${question.grammar.wrongForm}” — Anh tránh đúng chỗ đó.`;
+      } else {
+        problems = [
+          `Đáp án đúng là “${question.grammar.answer}”. ${question.grammar.reasonVi}`,
+          `Anh gõ “${value.trim()}” — lỗi hay mắc ở câu này là “${question.grammar.wrongForm}”.`,
+        ];
       }
-    } else if (question.type === "grammarFill" && grammarLesson) {
-      grade = gradeGrammarFill(value, grammarLesson) ? "correct" : "wrong";
     } else {
       grade = gradeWordAnswer(value, entry);
     }
     const correct = grade !== "wrong";
     const xp = grade === "correct" ? segmentXp : grade === "near" ? Math.ceil(segmentXp / 2) : 0;
-    if (correct && (question.type === "fillWrite" || question.type === "collocationWrite")) {
-      const form = matchedVariant(value, entry);
-      if (form && form !== entry.word.toLowerCase()) {
-        note = `Anh dùng dạng “${form}” của “${entry.word}” — đúng dạng câu này cần.`;
-      }
-      if (grammarLesson && showTheory) {
-        const cue = grammarCue(entry.example, grammarLesson);
-        note = `${note ? `${note} ` : ""}Lý thuyết vừa áp dụng: “${grammarLesson.titleVi}” — ${grammarLesson.formula}. ${cue.noteVi}`;
-      }
-    }
-    if (correct && question.type === "grammarFill" && grammarLesson) {
-      note = `Đúng cấu trúc “${grammarLesson.titleVi}”: ${grammarLesson.formula}. ${grammarLesson.explanationVi.split(". ")[0]}.`;
-    }
     setChosen(value);
     recordStat(correct);
     const comboAfter = correct ? session.combo + 1 : 0;
@@ -1579,8 +1598,8 @@ function BattlePanel({
         xp,
         note:
           session.bossStage === 0
-            ? "Trùm vỡ máu 1! Máu 2: tự luận điền chỗ trống ngữ pháp."
-            : "Trùm vỡ máu 2! Máu cuối: đặt câu dùng từ hôm nay theo cấu trúc vừa học.",
+            ? "Trùm vỡ máu 1! Máu 2: tự luận điền dạng ngữ pháp vào chỗ trống."
+            : "Trùm vỡ máu 2! Máu cuối: sửa lỗi ngữ pháp — gõ dạng đúng của cấu trúc vừa học.",
       });
       setBusy(true);
       trigger("petAttack");
@@ -1624,7 +1643,7 @@ function BattlePanel({
         const egg = drop.egg;
         setTimeout(() => onEggDrop(egg), 800);
       }
-      const delay = question.type === "sentence" ? 2800 : drop.egg ? 1600 : 1250;
+      const delay = question.type === "grammarFix" ? 2400 : drop.egg ? 1600 : 1400;
       setTimeout(() => advanceAfterCorrect(), delay);
     } else {
       setFeedback({ kind: "wrong", problems });
@@ -1690,12 +1709,18 @@ function BattlePanel({
   const hintText =
     hintLevel === 0
       ? null
-      : (question.type === "grammarMc" || question.type === "grammarFill") && grammarLesson
+      : (question.type === "grammarMc" || question.grammar) && grammarLesson
         ? hintLevel === 1
           ? `Công thức bài hôm nay: ${grammarLesson.formula}`
           : hintLevel === 2
-            ? grammarLesson.explanationVi
-            : "Đã loại bỏ 2 đáp án sai cho Anh."
+            ? question.grammar
+              ? `${grammarLesson.explanationVi} Dấu hiệu quyết định trong câu: “${question.grammar.cue}”.`
+              : grammarLesson.explanationVi
+            : question.options.length > 0
+              ? "Đã loại bỏ 2 đáp án sai cho Anh."
+              : question.grammar?.answer === "—"
+                ? "Gợi ý mạnh: chỗ trống này không cần từ nào cả — gõ “—”."
+                : `Đáp án bắt đầu bằng “${question.answer[0] ?? ""}”, gồm ${question.answer.length} ký tự.`
         : hintLevel === 1
           ? question.type === "sentence"
             ? `Nghĩa: ${entry.meaning}. Cụm hay đi kèm: ${entry.collocation}.`
@@ -1742,7 +1767,7 @@ function BattlePanel({
           autoComplete="off"
           spellCheck={false}
           enterKeyHint="go"
-          placeholder={question.type === "grammarFill" ? "Gõ phần còn thiếu…" : "Gõ từ tiếng Anh…"}
+          placeholder={question.grammar ? "Gõ dạng ngữ pháp còn thiếu…" : "Gõ từ tiếng Anh…"}
           className="w-full rounded-2xl border-2 border-[var(--border)] bg-[var(--surface-2)] px-4 py-3.5 text-xl font-bold outline-none focus:border-[var(--accent)]"
         />
       )}
@@ -1839,8 +1864,8 @@ function BattlePanel({
                   : session.bossStage === 0
                     ? "Máu 1 · trắc nghiệm ngữ pháp"
                     : session.bossStage === 1
-                      ? "Máu 2 · tự luận ngữ pháp"
-                      : "Máu 3 · đặt câu"}
+                      ? "Máu 2 · tự luận điền dạng ngữ pháp"
+                      : "Máu 3 · sửa lỗi ngữ pháp"}
             </span>
           </p>
         ) : (
@@ -1924,12 +1949,21 @@ function BattlePanel({
               <div className="mt-1.5 text-sm leading-relaxed">
                 <p className="font-bold">{grammarLesson.formula}</p>
                 <p>{grammarLesson.explanationVi.split(". ")[0]}.</p>
-                <p className="mt-1">
-                  <span className="font-extrabold">
-                    {theoryAspect(grammarLesson, session.index + session.bossStage, entry.example).label}:{" "}
-                  </span>
-                  {theoryAspect(grammarLesson, session.index + session.bossStage, entry.example).textVi}
-                </p>
+                {question.grammar ? (
+                  <p className="mt-1">
+                    <span className="font-extrabold">Dấu hiệu quyết định: </span>
+                    “{question.grammar.cue}” trong câu cho biết dạng ngữ pháp phải điền vào chỗ
+                    trống. Từ “{entry.word}” ({entry.meaning}) chỉ là ngữ cảnh — chỗ trống không
+                    phải từ vựng.
+                  </p>
+                ) : (
+                  <p className="mt-1">
+                    <span className="font-extrabold">
+                      {theoryAspect(grammarLesson, session.index + session.bossStage, entry.example).label}:{" "}
+                    </span>
+                    {theoryAspect(grammarLesson, session.index + session.bossStage, entry.example).textVi}
+                  </p>
+                )}
               </div>
             )}
           </div>
@@ -1997,19 +2031,31 @@ function BattlePanel({
               <p className="mt-1 text-sm text-[var(--dim)]">Công thức: {grammarLesson.formula}</p>
             </>
           )}
-          {question.type === "grammarFill" && grammarLesson && (
+          {question.grammar && grammarLesson && (
             <>
               <p className="text-sm font-semibold text-[var(--dim)]">
-                Trùm ngữ pháp máu 2 — tự luận: gõ phần còn thiếu theo bài {grammarLesson.index + 1} ·{" "}
-                {grammarLesson.level} — {grammarLesson.titleVi}:
+                {question.type === "grammarFix"
+                  ? `Sửa lỗi ngữ pháp bài ${grammarLesson.index + 1} · ${grammarLesson.level} — ${grammarLesson.titleVi}. Câu sai:`
+                  : `Tự luận ngữ pháp bài ${grammarLesson.index + 1} · ${grammarLesson.level} — ${grammarLesson.titleVi}: gõ dạng ngữ pháp còn thiếu vào chỗ trống (từ “${entry.word}” gạch chân chỉ là ngữ cảnh):`}
               </p>
-              <h2 className="mt-1 text-xl leading-relaxed font-bold">
+              {question.type === "grammarFix" && question.grammar.wrongSentence && (
+                <p className="mt-1 rounded-2xl bg-[var(--surface-2)] px-3.5 py-2.5 text-lg font-bold text-[var(--coral)] line-through decoration-2">
+                  {question.grammar.wrongSentence}
+                </p>
+              )}
+              <h2 className="mt-1.5 text-xl leading-relaxed font-bold">
                 <CueSentence
-                  sentence={grammarLesson.fill.prompt}
-                  marker={grammarCue(grammarLesson.fill.prompt, grammarLesson).marker}
+                  sentence={question.grammar.prompt}
+                  marker={question.type === "grammarFree" ? question.grammar.cue : null}
+                  contextWord={entry.word}
                 />
               </h2>
-              <p className="mt-1 text-sm text-[var(--dim)]">Công thức: {grammarLesson.formula}</p>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                Công thức: {grammarLesson.formula}
+                {question.type === "grammarFix"
+                  ? " · Gõ dạng đúng vào chỗ trống (gõ “—” nếu phần sai cần xóa hẳn)."
+                  : ` · Từ ngữ cảnh: “${entry.word}” = ${entry.meaning}.`}
+              </p>
             </>
           )}
           {question.type === "collocation" && (
@@ -2129,11 +2175,6 @@ function BattlePanel({
                     ? `HẠ TRÙM NGỮ PHÁP! (+${feedback.xp} XP)`
                     : `Chính xác! ${mainPet(game).name} hạ gục quái “${entry.word}” (+${feedback.xp} XP)`}
             </p>
-            {question.type === "sentence" && (
-              <p className="mt-1 text-sm font-semibold">
-                Câu mẫu để so sánh: “{entry.example}” ({entry.exampleVi})
-              </p>
-            )}
             {feedback.note && <p className="mt-1 text-sm font-semibold">{feedback.note}</p>}
           </div>
         )}
@@ -2153,7 +2194,18 @@ function BattlePanel({
             {feedback.problems.map((problem) => (
               <p key={problem} className="mt-1 text-[15px] font-semibold">{problem}</p>
             ))}
-            {(question.type === "grammarMc" || question.type === "grammarFill") && grammarLesson ? (
+            {question.grammar && grammarLesson ? (
+              <>
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  Công thức: {grammarLesson.formula}.{" "}
+                  {kind === "boss"
+                    ? `Trùm vẫn còn ${hpLeft} máu — đọc lại lý thuyết rồi thử lại với câu khác nhé.`
+                    : kind === "review"
+                      ? "Từ này sẽ quay lại ở cuối buổi ôn để Anh gặp lại."
+                      : "Quái còn 1 máu — đánh lại tự luận với câu ngữ pháp khác."}
+                </p>
+              </>
+            ) : (question.type === "grammarMc" || question.type === "grammarFill") && grammarLesson ? (
               <>
                 <p className="mt-1.5 text-[15px]">
                   Đáp án đúng: <span className="font-extrabold">{question.answer}</span>.{" "}
@@ -2208,8 +2260,8 @@ function BattlePanel({
           {kind === "newMc"
             ? "Khối trắc nghiệm: đánh hết 10 quái, mỗi quái vỡ 1/2 máu. Xong mới chuyển sang tự luận với cả đàn quái bị thương."
             : kind === "newFree"
-              ? "Khối tự luận: mỗi câu điền chỗ trống đều lồng lý thuyết ngữ pháp hôm nay. Hạ hết đàn quái sẽ đến bài tổng hợp và trùm cuối ngữ pháp."
-              : "Trùm cuối ngữ pháp 3 máu: trắc nghiệm → tự luận điền chỗ trống → đặt câu. Hạ trùm nhận XP thưởng và 35% cơ hội rớt trứng."}{" "}
+              ? "Khối tự luận: mỗi câu chỗ trống là dạng ngữ pháp của bài hôm nay phải tự điền (từ hôm nay chỉ là ngữ cảnh trong câu). Hạ hết đàn quái sẽ đến bài tổng hợp và trùm cuối ngữ pháp."
+              : "Trùm cuối ngữ pháp 3 máu: trắc nghiệm → tự luận điền dạng ngữ pháp → sửa lỗi ngữ pháp. Hạ trùm nhận XP thưởng và 35% cơ hội rớt trứng."}{" "}
           Sai thì mất tim và combo về 0; đúng liên tiếp 3 câu trở lên kích hoạt COMBO.
         </p>
       )}
@@ -2440,7 +2492,7 @@ function TransitionPanel({
         </h2>
         <p className="mt-2 text-[15px] text-[var(--dim)]">
           Cả {session.queue.length} quái đã vỡ 1/2 máu và đang quay lại với băng bó, vết nứt và mồ hôi.
-          Mỗi câu tự luận điền chỗ trống đều lồng lý thuyết ngữ pháp hôm nay — đọc dải lý thuyết, tìm
+          Mỗi câu tự luận chỗ trống là dạng ngữ pháp hôm nay phải tự điền — đọc dải lý thuyết, tìm
           dấu hiệu được tô sáng trong câu, rồi gõ đúng dạng của từ.
         </p>
         <div className="mt-3 flex flex-wrap justify-center gap-1.5">
@@ -2618,7 +2670,7 @@ function GrammarPanel({
           👑 Trùm cuối ngữ pháp · 3 máu
         </p>
         <p className="mt-1 text-sm text-[var(--dim)]">
-          Máu 1 trắc nghiệm ngữ pháp · máu 2 tự luận điền chỗ trống · máu 3 đặt câu dùng từ hôm nay.
+          Máu 1 trắc nghiệm ngữ pháp · máu 2 tự luận điền dạng ngữ pháp · máu 3 sửa lỗi ngữ pháp.
           Hạ trùm: +48 XP, 35% cơ hội rớt trứng, và bài ngữ pháp hôm nay mới được tính hoàn thành.
           {session.bossStage > 0
             ? ` Trùm đang còn ${3 - session.bossStage} máu — quay lại đánh tiếp!`
